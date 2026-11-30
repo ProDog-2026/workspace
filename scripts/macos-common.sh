@@ -64,7 +64,7 @@ wait_ready() {
 }
 
 validate_compose_project() {
-  local ids id directory physical name project
+  local ids id directory name project
   ids=$(docker ps -aq --filter label=com.docker.compose.project=agent-container) || return 1
   for id in $ids; do
     directory=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$id") || return 1
@@ -72,8 +72,7 @@ validate_compose_project() {
       echo 'Docker 프로젝트 경로를 확인할 수 없어 다른 컨테이너를 건드리지 않습니다.' >&2
       return 1
     fi
-    physical=$(CDPATH= cd -P -- "$directory" && pwd -P) || return 1
-    if [ "$physical" != "$agent_dir" ]; then
+    if ! [[ "$directory" -ef "$agent_dir" ]]; then
       echo '같은 이름의 다른 Docker 프로젝트가 있어 작업을 중단합니다.' >&2
       return 1
     fi

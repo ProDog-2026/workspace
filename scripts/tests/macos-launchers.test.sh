@@ -47,7 +47,7 @@ case "$1" in
   image) [ -f "$MOCK_STATE/images" ] ;;
   inspect)
     case "$*" in
-      *working_dir*) if [ -f "$MOCK_STATE/foreign-project" ]; then echo '/other/project'; else echo "$MOCK_FIXTURE/src/agent-container"; fi ;;
+      *working_dir*) echo "${MOCK_COMPOSE_DIR:-$MOCK_FIXTURE/src/agent-container}" ;;
       *com.docker.compose.project*) if [ -f "$MOCK_STATE/foreign-name" ]; then echo other-project; else echo agent-container; fi ;;
       *State.Status*) [ -f "$MOCK_STATE/stack" ] && echo running || exit 1 ;;
       *Health.Status*) [ -f "$MOCK_STATE/stack" ] && echo healthy || exit 1 ;;
@@ -161,6 +161,21 @@ bash "$MOCK_FIXTURE/stop.command"
 [ ! -f "$MOCK_STATE/stack" ] && [ ! -f "$MOCK_STATE/gmail" ] && [ ! -f "$MOCK_STATE/dashboard" ]
 bash "$MOCK_FIXTURE/stop.sh"
 
+compose_dir="$MOCK_FIXTURE/src/agent-container"
+alternate_dir=$(python3 -c '
+import sys
+import unicodedata
+
+path = sys.argv[1]
+nfc = unicodedata.normalize("NFC", path)
+print(unicodedata.normalize("NFD", path) if path == nfc else nfc)
+' "$compose_dir")
+if [[ "$alternate_dir" != "$compose_dir" && "$alternate_dir" -ef "$compose_dir" ]]; then
+  touch "$MOCK_STATE/stack"
+  MOCK_COMPOSE_DIR="$alternate_dir" bash "$MOCK_FIXTURE/stop.sh"
+  [ ! -f "$MOCK_STATE/stack" ]
+fi
+
 touch "$MOCK_STATE/stack" "$MOCK_STATE/busy" "$MOCK_STATE/active-job"
 bash "$MOCK_FIXTURE/stop.sh"
 [ -f "$MOCK_STATE/run-stopped" ] && [ -f "$MOCK_STATE/worker-stopped" ] && [ ! -f "$MOCK_STATE/busy" ]
@@ -183,7 +198,9 @@ bash "$MOCK_FIXTURE/run.sh"
 bash "$MOCK_FIXTURE/stop.sh"
 
 touch "$MOCK_STATE/foreign-port"
-if bash "$MOCK_FIXTURE/stop.sh"; then echo 'Foreign listener should be reported.' >&2; exit 1; fi
+if bash "$MOCK_FIXTURE/stop.sh" > "$MOCK_STATE/foreign-output" 2>&1; then echo 'Foreign listener should be reported.' >&2; exit 1; fi
+grep -Fq 'PID 303는 그대로 둡니다.' "$MOCK_STATE/foreign-output"
+grep -Fq '동적 검사 컨테이너: 이미 종료됨' "$MOCK_STATE/foreign-output"
 [ ! -f "$MOCK_STATE/foreign-killed" ]
 rm -f "$MOCK_STATE/foreign-port" "$MOCK_STATE/images"
 touch "$MOCK_STATE/busy"
@@ -191,10 +208,9 @@ before=$(grep -c 'compose .* up ' "$MOCK_STATE/docker-calls")
 if bash "$MOCK_FIXTURE/run.sh"; then echo 'Active worker should block build.' >&2; exit 1; fi
 [ "$(grep -c 'compose .* up ' "$MOCK_STATE/docker-calls")" -eq "$before" ]
 rm -f "$MOCK_STATE/busy"
-touch "$MOCK_STATE/stack" "$MOCK_STATE/foreign-project"
-if bash "$MOCK_FIXTURE/stop.sh"; then echo 'Foreign Compose project should be rejected.' >&2; exit 1; fi
+touch "$MOCK_STATE/stack"
+if MOCK_COMPOSE_DIR="$MOCK_STATE" bash "$MOCK_FIXTURE/stop.sh"; then echo 'Foreign Compose project should be rejected.' >&2; exit 1; fi
 [ -f "$MOCK_STATE/stack" ]
-rm -f "$MOCK_STATE/foreign-project"
 touch "$MOCK_STATE/foreign-name"
 if bash "$MOCK_FIXTURE/stop.sh"; then echo 'Foreign fixed container name should be rejected.' >&2; exit 1; fi
 [ -f "$MOCK_STATE/stack" ]
