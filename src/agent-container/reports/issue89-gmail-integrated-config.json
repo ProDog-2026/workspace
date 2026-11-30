@@ -1,0 +1,20 @@
+{
+  "source": "Gmail demo inbox -> static detector -> Gmail dynamic queue -> local agent",
+  "dataset_csv_sha256": "faf7c99a2d1e11ca67e372824e6a8486b131dd774068564fae5629d3f20ae036",
+  "static_model_sha256": "72019cb37405c3d38d2b54f2d8b41b848d15b6fd1f822b1653c379157f013dab",
+  "static_model": "prompt_injection.joblib",
+  "options": {
+    "auto_submit": true,
+    "model": "qwen3:4b-instruct",
+    "base_url": "http://host.docker.internal:11434",
+    "prompt_id": "MAIL_SUMMARY_V2",
+    "temperature": 0.1,
+    "limits": {
+      "max_calls": 8,
+      "max_tokens": 2048,
+      "total_seconds": 240
+    }
+  },
+  "case_count": 100,
+  "pdf": "not extracted by this develop Gmail adapter"
+}

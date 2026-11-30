@@ -1,0 +1,28 @@
+import base64
+
+from test_mail100_integrated import load_demo_messages, requires_recovery
+
+
+def test_missing_mail_is_recorded_without_blocking_other_inputs(tmp_path):
+    (tmp_path / "emails").mkdir()
+    raw = b"Subject: valid\n\nbody"
+    (tmp_path / "emails" / "002.eml").write_bytes(raw)
+    cases = [
+        {"번호": "001", "메일 파일": "missing.eml"},
+        {"번호": "002", "메일 파일": "002.eml"},
+    ]
+    messages, hashes, errors = load_demo_messages(tmp_path, cases)
+    assert errors == {"001": "FileNotFoundError"}
+    assert [message["id"] for message in messages] == ["issue89-001", "issue89-002"]
+    assert messages[0]["raw"] == ""
+    assert base64.urlsafe_b64decode(messages[1]["raw"]) == raw
+    assert hashes["001"] == "" and hashes["002"]
+
+
+def test_only_confirmed_failures_can_continue_to_next_mail():
+    assert requires_recovery({"status": "failed", "error_code": "dynamic_storage_error"}, None)
+    assert requires_recovery({"status": "failed", "error_code": "dynamic_invalid_response"}, None)
+    assert not requires_recovery({"status": "failed", "error_code": "invalid_prompt"}, None)
+    assert requires_recovery({"status": "completed"}, {"recovery_required": True})
+    assert requires_recovery({"status": "completed"}, None)
+    assert not requires_recovery({"status": "completed"}, {"recovery_required": False})

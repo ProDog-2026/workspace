@@ -375,6 +375,29 @@ def test_explicit_runtime_rejection_remains_retryable(setup):
     assert wait_job(client, retry["id"])["status"] == "completed"
 
 
+def test_rejected_mail_does_not_block_next_queued_mail(setup, monkeypatch):
+    client, service, _ = setup
+    original = AgentService.__call__
+    rejected = False
+
+    def reject_first(self, request):
+        nonlocal rejected
+        if request.method == "POST" and request.url.path == "/runs" and not rejected:
+            rejected = True
+            return httpx.Response(422, json={"error": "invalid_prompt"})
+        return original(self, request)
+
+    monkeypatch.setattr(AgentService, "__call__", reject_first)
+    messages = client.get("/api/mails").json()["messages"]
+    first = change(client, f"/api/dynamic/mail/{messages[0]['id']}").json()["job"]
+    second = change(client, f"/api/dynamic/mail/{messages[1]['id']}").json()["job"]
+    failed = wait_job(client, first["id"], ("failed",))
+    completed = wait_job(client, second["id"])
+    assert failed["error_code"] == "invalid_prompt"
+    assert completed["status"] == "completed"
+    assert completed["mail_id"] == messages[1]["id"]
+
+
 def test_disconnect_invalidates_enqueue_waiting_for_options(setup):
     client, _, _ = setup
     service = client.app.state.dynamic

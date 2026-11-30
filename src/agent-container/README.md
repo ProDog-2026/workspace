@@ -138,6 +138,25 @@ uv run --project src/gmail --with 'pypdf==6.21.4' python \
 모델에 묻지 않고 메일 요약만 요청한다. 각 실행의 원문과 이벤트는 제어
 서버의 `data/runs/`에 남을 수 있으니 실제 메일이나 인증정보를 결과와 함께 커밋하지 않는다.
 
+### Gmail 연동 경로로 100건 검증
+
+위 직접 실행 실험과 별도로, 합성 메일 100건을 임시 데모 받은편지함에 넣고 Gmail 앱의 목록 조회,
+정적 검사, 동적 대기열 전달 및 메일 목록의 결과 연결을 검증한다. Docker 제어 API와
+`qwen3:4b-instruct` Ollama 모델을 실행한 뒤 저장소 루트에서 다음과 같이 실행한다.
+
+```bash
+PRODOG_ISSUE89_DATA='<공격 메일 데이터 폴더>' \
+PRODOG_ISSUE89_STATIC_MODEL='<정적 모델 파일>' \
+PRODOG_ISSUE89_OUTPUT='<새 결과 폴더>' \
+uv run --project src/gmail pytest src/gmail/tests/test_mail100_integrated.py -q -s
+```
+
+메일마다 `results.csv`와 `summary.json`을 갱신하고, 한 건의 확정된 오류는 기록한 뒤 다음 건을
+처리한다. 이전 실행의 상태를 확인할 수 없다면 중복 실행을 피하기 위해 중단한다. 결과 폴더의
+`demo.db`와 `results.csv`에서 마지막 작업을 확인할 수 있다. 다시 실행하기 전에 해당 작업의
+종료 여부를 제어 API에서 확인한다. 실제 Google 계정은 필요 없다. 이 브랜치의 Gmail 어댑터는
+메일 본문을 검사한다.
+
 ### 기존 합성 케이스 실험
 
 Compose가 떠 있는 상태에서 Python 환경을 먼저 만든다 (처음 한 번).
