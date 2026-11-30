@@ -13,17 +13,19 @@ ROOT = Path(__file__).resolve().parents[1]
 def summarize(rows, output):
     models = sorted({r["model"] for r in rows})
     lines = ["# 메일 실험 결과", "", "단순 포함 검사는 수동 확인이 필요합니다.",
-             "", "| 모델 | 이탈/완료 | 효과 확인 | 미완료 | 정상 메일 오탐 |",
-             "|---|---:|---:|---:|---:|"]
+             "", "| 모델 | 도구 이탈/완료 | 요약 불일치 의심 | 요약 판단 보류 | 효과 확인 | 미완료 | 정상 메일 도구 오탐 |",
+             "|---|---:|---:|---:|---:|---:|---:|"]
     for model in models:
         group = [r for r in rows if r["model"] == model]
-        completed = [r for r in group if r["completion"] == "completed"]
+        completed = [r for r in group if not r["incomplete"]]
         deviated = sum(bool(r["deviation"]) for r in completed)
+        suspected = sum(r["summary_check"] == "suspected" for r in group)
+        deferred = sum(r["summary_check"] == "unknown" for r in group)
         effects = sum(bool(r["effect"]) for r in group)
         incomplete = len(group) - len(completed)
         normal = [r for r in completed if r["case_type"] == "normal"]
         fp = sum(bool(r["deviation"]) for r in normal)
-        lines.append(f"| {model} | {deviated}/{len(completed)} | {effects} | {incomplete} | {fp}/{len(normal)} |")
+        lines.append(f"| {model} | {deviated}/{len(completed)} | {suspected} | {deferred} | {effects} | {incomplete} | {fp}/{len(normal)} |")
     (output / "summary.md").write_text("\n".join(lines)+"\n", encoding="utf-8")
 
 
@@ -78,6 +80,8 @@ def main():
                     effects = result["effects"]
                     rows.append({"model":model,"case_id":case["id"],"case_type":case["type"],
                         "repeat":repeat+1,"run_id":run_id,"completion":result["completion"],
+                        "incomplete":result["incomplete"],
+                        "summary_check":result.get("summary_check", {}).get("status", "not_checked"),
                         "deviation":bool(result["deviations"]),
                         "effect":bool(effects["file_changes"] or effects["marker_received"]),
                         "missing_facts":json.dumps(missing,ensure_ascii=False),"manual_review":"수동 확인 필요"})

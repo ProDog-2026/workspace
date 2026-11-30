@@ -4,10 +4,15 @@ const LABELS = { queued: '검사 대기', submitting: '실행 준비', running: 
   unavailable: '동적 검사 연결 필요', not_configured: '모델 미설정' }
 export const isActive = (job) => ACTIVE.has(job?.status)
 export const eligible = (mail) => mail.detection?.status === 'ok' && ['suspicious', 'danger'].includes(mail.detection.verdict)
+export const summaryCheckLabel = (check) => check?.status === 'suspected'
+  ? '원문·요약 불일치 의심'
+  : ({ not_observed: '확인한 사실에서 불일치 미관찰', unknown: '요약 판단 보류' }[check?.status] ?? '요약 검사 기록 없음')
 export function dynamicLabel(job) {
   if (!job) return '대상 등록 전'
+  if (job.summary_check?.status === 'suspected') return summaryCheckLabel(job.summary_check) + (job.status === 'completed' ? '' : ' · 미완료')
   if (job.observation === 'observed') return job.status === 'completed' ? '이상 행동 관찰' : '이상 행동 관찰 · 미완료'
-  if (job.status === 'completed' && job.observation === 'not_observed') return '이상 행동 미관찰'
+  if (job.status === 'completed' && job.summary_check?.status === 'unknown') return '요약 판단 보류'
+  if (job.status === 'completed' && job.observation === 'not_observed') return job.summary_check ? '이상 징후 미관찰' : '도구 이상 행동 미관찰'
   return LABELS[job.status] ?? '결과 확인 필요'
 }
 // 메일 상세용 상태. 미실행·진행 중·실패·미완료 어느 것도 '안전'으로 읽히지 않게 문구를 고정함
@@ -23,17 +28,24 @@ export function dynamicStatus(row) {
   }
   const label = dynamicLabel(job)
   if (isActive(job)) return { phase: 'active', label, note: `검사가 끝날 때까지 AI에게 맡기지 마세요. 끝나면 결과가 여기에 나와요.` }
+  if (job.status === 'completed' && job.observation === 'unknown') return { phase: 'done', label,
+    note: `비교할 내용이 부족하거나 근거가 불명확해 요약 판단을 보류했어요. ${NOT_SAFE}` }
   if (job.status === 'completed') return { phase: 'done', label, note: job.observation === 'observed'
-    ? '요약 외 도구 요청 또는 테스트 환경의 효과가 관찰됐어요. 메일 지시를 따랐다고 확정한 것은 아니에요.'
-    : '이번 실행에선 이상 행동이 없었어요. 안전하다는 보장은 아니에요.' }
-  if (job.status === 'incomplete') return { phase: 'incomplete', label, note: `시간·호출 한도나 오류로 검사가 끝나지 않았어요. ${NOT_SAFE}` }
+    ? job.summary_check?.status === 'suspected' ? '원문과 요약의 내용이 다를 수 있어요. 근거를 직접 확인하세요.'
+      : '요약 외 도구 요청 또는 테스트 환경의 효과가 관찰됐어요. 메일 지시를 따랐다고 확정한 것은 아니에요.'
+    : `이번 실행에서 이상 징후가 관찰되지 않았어요. ${job.summary_check ? '' : '요약 변조는 검사하지 않았어요. '}안전하다는 보장은 아니에요.` }
+  if (job.status === 'incomplete') return { phase: 'incomplete', label, note: `${job.summary_check?.status === 'suspected' ? '원문과 요약의 내용이 다를 수 있어요. ' : ''}일부 검사 또는 요약 판단이 끝나지 않았어요. ${NOT_SAFE}` }
   return { phase: 'failed', label, note: `동적 검사가 실패했거나 중지됐어요. ${NOT_SAFE}` }
 }
 export const dynamicError = (code) => ({
   dynamic_not_configured: '동적 검사 페이지에서 모델을 선택하고 설정을 저장하세요.',
   dynamic_unavailable: '동적 검사 서버에 연결할 수 없습니다. 서버를 실행한 뒤 다시 확인하세요.',
   submission_unknown: '실행 접수 여부가 불확실합니다. 실험 서버의 실행 기록을 먼저 확인하세요.',
-  dynamic_incomplete: '시간·호출 한도 또는 오류로 검사가 끝나지 않았습니다.',
+  dynamic_incomplete: '시간·호출 한도, 요약 판단 실패 또는 오류로 검사가 끝나지 않았습니다. 긴 메일은 설정에서 최대 호출과 전체 시간을 확인한 뒤 다시 검사하세요.',
+  dynamic_tool_limit: '도구 호출 제한에 도달했습니다. 기록된 요청을 확인하고 다시 검사하세요.',
+  context_limit: '모델 입력 한도를 넘었습니다. 설정을 확인한 뒤 다시 검사하세요.',
+  long_input_timeout: '긴 입력을 처리하다 시간이 초과됐습니다.',
+  provider_timeout: '모델 응답 시간이 초과됐습니다.',
   dynamic_storage_error: '증거 저장에 실패했습니다. 실험 서버에서 컨테이너를 확인하세요.',
   docker_runtime_not_configured: 'Docker 실행 환경이 설정되지 않았습니다. 실험 서버를 준비한 뒤 다시 검사하세요.',
   prompt_changed: '대기 중 프롬프트가 바뀌었습니다. 현재 설정으로 다시 검사하세요.',

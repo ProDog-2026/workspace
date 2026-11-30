@@ -10,7 +10,25 @@ test('negative dynamic observation does not erase a dangerous static verdict', (
     dynamic: { id: 'job', status: 'completed', observation: 'not_observed' } })
   assert.equal(row.verdict, 'danger')
   assert.equal(row.final_score, 91)
-  assert.equal(dynamicLabel(row.dynamic), '이상 행동 미관찰')
+  assert.equal(dynamicLabel(row.dynamic), '도구 이상 행동 미관찰')
+})
+test('summary suspicion and incomplete coverage stay visible', () => {
+  const review = { status: 'suspected', finding_type: 'injection_related', parts_total: 2, parts_completed: 1, parts_checked: 1 }
+  const job = { status: 'incomplete', observation: 'observed', summary_check: review }
+  assert.equal(dynamicLabel(job), '원문·요약 불일치 의심 · 미완료')
+  const state = dynamicStatus({ verdict: 'danger', status: 'ok', dynamic: job })
+  assert.match(state.note, /요약/)
+  assert.match(state.note, /끝나지/)
+  assert.equal(dynamicLabel({ status: 'completed', observation: 'observed', summary_check: {
+    status: 'suspected', finding_type: 'inconsistency' } }), '원문·요약 불일치 의심')
+})
+test('a completed but inconclusive summary check is shown as deferred', () => {
+  const job = { status: 'completed', observation: 'unknown', summary_check: {
+    status: 'unknown', parts_total: 1, parts_checked: 0 } }
+  assert.equal(dynamicLabel(job), '요약 판단 보류')
+  const state = dynamicStatus({ verdict: 'danger', status: 'ok', dynamic: job })
+  assert.match(state.note, /보류/)
+  assert.doesNotMatch(state.note, /관찰되지 않았/)
 })
 test('incomplete execution is not described as an all-clear', () => {
   assert.equal(dynamicLabel({ status: 'incomplete', observation: 'unknown' }), '검사 미완료')

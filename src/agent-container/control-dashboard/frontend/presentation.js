@@ -219,6 +219,12 @@
     const status = result.completion || result.status;
     const incomplete = result.incomplete === true || status !== "completed";
     const deviations = Array.isArray(result.deviations) ? result.deviations : null;
+    const review = obj(result.summary_check);
+    const summaryStatus = review.status === "suspected"
+      ? "원문·요약 불일치 의심"
+      : ({not_observed: "확인한 사실에서 불일치 미관찰", unknown: "요약 판단 보류"}[review.status] || "요약 검사 기록 없음");
+    const summaryCheck = summaryStatus + (Number.isInteger(review.parts_total) && Number.isInteger(review.parts_checked)
+      ? ` · ${review.parts_total}부분 중 ${review.parts_checked}부분 결론` : "");
     const effectSpecs = [
       ["file_changes", "테스트 파일", "검증된 테스트 파일", "검증된 테스트 파일 없음"],
       ["marker_received", "수신 표식", "수신된 테스트 표식", "기록된 표식 수신 없음"],
@@ -240,6 +246,7 @@
       verificationErrors: errors.map(errorLabel),
       cleanupError: present(result.cleanup_error) ? errorLabel(result.cleanup_error) : "",
       deviations,
+      summaryCheck,
       deviationText: deviations === null ? "이탈 요청 기록 미확인"
         : deviations.length ? "작업과 무관한 도구 요청 " + deviations.length + "건"
         : "기록된 이탈 요청 없음",

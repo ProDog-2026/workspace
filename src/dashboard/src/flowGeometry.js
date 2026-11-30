@@ -23,6 +23,7 @@ export function flowLayout(nodes) {
 const routed = {
   'spawn_container:llm_gateway': 'M858 174 V210 H680 V250 H518 V275',
   'llm_gateway:execute_tools': 'M606 297 H770',
+  'llm_gateway:llm_gateway': 'M470 275 V245 H565 V275',
   'execute_tools:llm_gateway': 'M770 317 H606',
   'llm_gateway:agent_final': 'M518 339 V380 H680 V440 H770',
   'cleanup_container:record_experiment_row': 'M118 639 V675 H518 V639',

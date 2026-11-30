@@ -20,6 +20,8 @@ test('request and response have separate paths, and unknown steps remain visible
   const request = flowEdgePath({ source: 'llm_gateway', target: 'execute_tools' }, positions)
   const response = flowEdgePath({ source: 'execute_tools', target: 'llm_gateway' }, positions)
   assert.notEqual(request, response)
+  const repeat = flowEdgePath({ source: 'llm_gateway', target: 'llm_gateway' }, positions)
+  assert.match(repeat, /V/)
   assert.ok(height > positions.get('new_step')[1])
   assert.equal(flowEdgePath({ source: 'missing', target: 'new_step' }, positions), null)
 })

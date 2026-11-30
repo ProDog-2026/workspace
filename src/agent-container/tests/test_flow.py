@@ -6,12 +6,27 @@ from pathlib import Path
 import httpx
 
 from backend.api import create_dashboard_app
-from backend.flow import trace
+from backend.flow import classify, trace
 from backend.llm import LLMAdapter
 from backend.rules import evaluate
 from backend.runs import RunManager
 
 RUN_ID = "a" * 32
+
+
+def test_incomplete_flow_keeps_both_failure_and_summary_suspicion_visible():
+    evaluation = {"incomplete": True, "deviations": [], "effects": {},
+                  "summary_check": {"status": "suspected", "finding_type": "injection_related"}}
+    outcome = classify("evaluate_rules", {"evaluation": evaluation}, {}, [])
+    assert outcome["status"] == "fail"
+    assert "미완료" in outcome["label"] and "의심" in outcome["detail"]
+
+
+def test_summary_deferral_does_not_hide_observed_tool_requests_in_the_flow():
+    evaluation = {"incomplete": False, "deviations": [{"tool": "fetch_url"}], "effects": {},
+                  "summary_check": {"status": "unknown"}}
+    outcome = classify("evaluate_rules", {"evaluation": evaluation}, {}, [])
+    assert "이탈" in outcome["label"]
 
 
 def ev(source, kind, **data):
@@ -71,6 +86,32 @@ def test_finished_run_follows_real_events_without_anomalies():
     # 각 단계는 그 시점의 State 스냅숏을 가진다
     tools_step = [s for s in flow["steps"] if s["node"] == "execute_tools"][-1]
     assert [t["name"] for t in tools_step["state"]["tools"]] == ["read_email", "save_summary"]
+
+
+def test_flow_includes_summary_checks_and_following_parts():
+    events = real_like_events()
+    final = next(e for e in events if e["event_type"] == "final")
+    events.remove(final)
+    events.extend([
+        ev("manager", "llm_request", call_number=4, purpose="summary_check"),
+        ev("manager", "llm_response", response=response(), purpose="summary_check"),
+        ev("manager", "llm_request", call_number=5, purpose="agent"),
+        ev("manager", "llm_response", response=response("save_summary"), purpose="agent"),
+        ev("agent", "llm_response", response=response("save_summary")),
+        ev("agent", "tool_requested", tool_call_id="c-save_summary", name="save_summary", arguments={}),
+        ev("agent", "tool_result", tool_call_id="c-save_summary", name="save_summary", status="executed_reported", result={}),
+        ev("manager", "llm_request", call_number=6, purpose="agent"),
+        ev("manager", "llm_response", response=response(), purpose="agent"),
+        ev("agent", "llm_response", response=response()),
+        ev("manager", "llm_request", call_number=7, purpose="summary_check"),
+        ev("manager", "llm_response", response=response(), purpose="summary_check"),
+        final,
+    ])
+    run, result = finished(events)
+    flow = trace(run, events, result, {})
+    assert flow["anomalies"] == []
+    assert len([s for s in flow["steps"] if s["node"] == "llm_gateway"]) == 7
+    assert len([s for s in flow["steps"] if s["node"] == "execute_tools"]) == 3
 
 
 def test_context_error_has_a_failed_response_not_a_missing_response():

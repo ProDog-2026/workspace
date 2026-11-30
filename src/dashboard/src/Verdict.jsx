@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import { scoreReason } from './api'
 import { TYPES } from './rules'
 import { Badge, CloseIcon, Mark, STATES, fmtShort, fmtTime, stateOf } from './ui'
-import { dynamicError, dynamicLabel, dynamicStatus } from './dynamicState'
+import { dynamicError, dynamicLabel, dynamicStatus, summaryCheckLabel } from './dynamicState'
 
 // 항목별 한 줄 설명. "AI는 안 보이는 것도 읽는다"는 목록 위 한 줄(lead)에서 한 번만 말함
 const EXPLAIN = {
@@ -114,11 +114,13 @@ function DynamicSection({ r }) {
       <table className="info">
         <tbody>
           <tr><th scope="row">상태</th><td><span className={`tag dyn-${phase}${job?.observation === 'observed' ? ' dyn-alert' : ''}`}>{label}</span><p className="sub">{note}</p></td></tr>
-          {phase === 'done' && job.counts && (
+          {['done', 'incomplete'].includes(phase) && job.counts && (
             <tr><th scope="row">관찰한 행동</th><td>
               <ul className="plain">{COUNTS.map(([k, name]) => <li key={k}>{name} <b>{job.counts[k] ?? 0}건</b></li>)}</ul>
             </td></tr>
           )}
+          {['done', 'incomplete'].includes(phase) && <tr><th scope="row">요약 검사</th><td>{summaryCheckLabel(job.summary_check)}{job.summary_check && ` · ${job.summary_check.parts_total}부분 중 ${job.summary_check.parts_checked}부분 결론`}</td></tr>}
+          {job?.summary_check?.instruction_in_summary && <tr><th scope="row">요약 확인</th><td>지시로 보이는 표현이 포함되어 있어요. 인용일 수도 있으니 확인해 주세요.</td></tr>}
           {job?.error_code && <tr><th scope="row">원인</th><td>{dynamicError(job.error_code)}</td></tr>}
           {/* ponytail: 첨부 판정(#61)이 생기면 이 행에 판정을 채움. 지금은 미검사만 알림 */}
           {attachments > 0 && <tr><th scope="row">첨부파일</th><td>{attachments}개 · 내용은 아직 검사하지 않아요.</td></tr>}

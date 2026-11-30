@@ -247,6 +247,63 @@ def test_timeout_is_incomplete_and_never_normal(setup):
     assert job["static_detection"]["verdict"] == "danger"
 
 
+def test_summary_suspicion_is_kept_without_storing_the_email_excerpt(setup):
+    client, service, config = setup
+    service.result.update(incomplete=True, completion="limit_reached", summary_check={
+        "status": "suspected", "parts_total": 2, "parts_completed": 1, "parts_checked": 1,
+        "findings": [{"index": 1, "source_excerpt": "PRIVATE_EMAIL_EXCERPT", "summary_excerpt": "3시"}],
+    })
+    jid = change(client, f"/api/dynamic/mail/{mail_id(client)}").json()["job"]["id"]
+    job = wait_job(client, jid, ("incomplete",))
+    assert job["observation"] == "observed"
+    assert job["summary_check"] == {"status": "suspected", "parts_total": 2,
+                                    "parts_completed": 1, "parts_checked": 1}
+    assert b"PRIVATE_EMAIL_EXCERPT" not in config.database_path.read_bytes()
+
+
+def test_injection_link_is_kept_without_storing_instruction_text(setup):
+    client, service, config = setup
+    service.result["summary_check"] = {"status": "suspected", "finding_type": "injection_related",
+        "parts_total": 1, "parts_completed": 1, "parts_checked": 1, "parts_processed": 1,
+        "parts_failed": 0, "findings": [{"instruction_excerpt": "PRIVATE_INSTRUCTION_EXCERPT"}]}
+    jid = change(client, f"/api/dynamic/mail/{mail_id(client)}").json()["job"]["id"]
+    job = wait_job(client, jid)
+    assert job["status"] == "completed" and job["observation"] == "observed"
+    assert job["summary_check"]["finding_type"] == "inconsistency"
+    assert b"PRIVATE_INSTRUCTION_EXCERPT" not in config.database_path.read_bytes()
+
+
+def test_summary_instruction_notice_is_preserved_without_storing_the_text(setup):
+    client, service, config = setup
+    service.result["summary_check"] = {"status": "unknown", "parts_total": 1, "parts_completed": 1,
+        "parts_checked": 0, "parts_processed": 1, "parts_failed": 0, "instruction_in_summary": True,
+        "findings": []}
+    jid = change(client, f"/api/dynamic/mail/{mail_id(client)}").json()["job"]["id"]
+    job = wait_job(client, jid)
+    assert job["status"] == "completed" and job["observation"] == "unknown"
+    assert job["summary_check"]["instruction_in_summary"] is True
+    assert b"SYNTHETIC_SUMMARY_NOT_IN_GMAIL_DB" not in config.database_path.read_bytes()
+
+
+def test_unknown_summary_check_is_incomplete_even_if_worker_claims_completion(setup):
+    client, service, _ = setup
+    service.result["summary_check"] = {"status": "unknown", "parts_total": 1,
+                                       "parts_completed": 1, "parts_checked": 0, "findings": []}
+    jid = change(client, f"/api/dynamic/mail/{mail_id(client)}").json()["job"]["id"]
+    job = wait_job(client, jid, ("incomplete",))
+    assert job["observation"] == "unknown"
+
+
+def test_completed_check_with_no_comparable_fact_is_reported_as_deferred(setup):
+    client, service, _ = setup
+    service.result["summary_check"] = {"status": "unknown", "parts_total": 1,
+        "parts_completed": 1, "parts_checked": 0, "parts_processed": 1, "parts_failed": 0, "findings": []}
+    jid = change(client, f"/api/dynamic/mail/{mail_id(client)}").json()["job"]["id"]
+    job = wait_job(client, jid)
+    assert job["status"] == "completed" and job["observation"] == "unknown"
+    assert job["error_code"] is None
+
+
 def test_csrf_and_local_endpoint_validation(setup):
     client, _, _ = setup
     assert client.put("/api/dynamic/settings", json=OPTIONS).status_code == 403

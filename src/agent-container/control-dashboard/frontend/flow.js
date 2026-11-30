@@ -94,6 +94,11 @@
 
   function edgeGeometry(edge, pos, reversed, lastY) {
     const a = pos.get(edge.source), b = pos.get(edge.target);
+    if (edge.source === edge.target) {
+      const y = a.y - a.h / 2, end = {x: a.x + a.w / 4, y};
+      return {d: `M${a.x - a.w / 4},${y} C${a.x - a.w / 4},${y - 50} ${end.x},${y - 50} ${end.x},${y}`,
+        at: {x: a.x, y: y - 38}, end, tx: 1, ty: 0, nx: 0, ny: -1};
+    }
     const mid = {x: (a.x + b.x) / 2, y: (a.y + b.y) / 2};
     const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1;
     let ctrl = mid;

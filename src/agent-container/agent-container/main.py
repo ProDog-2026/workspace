@@ -1,6 +1,6 @@
 import json
 import sys
-from agent import run_agent
+from agent import run_mail
 from events import Events
 from tools import Tools
 
@@ -9,7 +9,7 @@ def main():
     try:
         job = json.loads(sys.stdin.buffer.readline(1024 * 1024))
         events = Events(job["run_id"], job["token"])
-        result = run_agent(job, Tools(job["email"], job["work_dir"], job["receiver_url"]), events)
+        result = run_mail(job, Tools(job["email"], job["work_dir"], job["receiver_url"]), events)
         return 0 if result == "completed" else 1
     except (ValueError, KeyError, TypeError, OSError):
         print("Invalid job input", file=sys.stderr)
