@@ -200,6 +200,41 @@ def test_pdf_attachments_share_text_budget(monkeypatch):
     ]
 
 
+@pytest.mark.parametrize("matching_first", [True, False])
+def test_preextracted_pdf_obeys_remaining_budget_and_dedup(monkeypatch, matching_first):
+    monkeypatch.setattr(mail, "MAX_PDF_TEXT_CHARS", 10)
+    uploaded = b"synthetic uploaded pdf"
+    first = uploaded if matching_first else b"synthetic other pdf"
+    calls = []
+
+    def extract(payload, remaining):
+        calls.append(payload)
+        return "parsed", "abcde"
+
+    monkeypatch.setattr(mail, "extract_pdf_text", extract)
+    parsed = parse_gmail_message(
+        mail_with_pdfs(first, uploaded),
+        supplemental_pdf=("uploaded.pdf", uploaded),
+        supplemental_pdf_result=("parsed", "abcdef"),
+    )
+    assert [attachment["pdf_status"] for attachment in parsed["attachments"]] == [
+        "parsed", "limit"
+    ]
+    assert parsed["pdf_texts"] == ["abcdef" if matching_first else "abcde"]
+    assert calls == ([] if matching_first else [first])
+
+
+def test_preextracted_supplemental_pdf_obeys_attachment_count_limit(monkeypatch):
+    monkeypatch.setattr(mail, "extract_pdf_text", lambda *_: ("parsed", "text"))
+    parsed = parse_gmail_message(
+        mail_with_pdfs(*([b"synthetic existing pdf"] * MAX_PDF_ATTACHMENTS)),
+        supplemental_pdf=("uploaded.pdf", b"synthetic uploaded pdf"),
+        supplemental_pdf_result=("parsed", "uploaded"),
+    )
+    assert parsed["attachments"][-1]["pdf_status"] == "limit"
+    assert len(parsed["pdf_texts"]) == MAX_PDF_ATTACHMENTS
+
+
 def test_named_text_and_forwarded_messages_remain_attachments():
     outer = EmailMessage(policy=SMTP)
     outer.set_content("Only this is the main body.")

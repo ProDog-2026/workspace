@@ -163,6 +163,51 @@ def test_experiment_pdf_is_extracted_and_submitted_without_storing_raw_input(set
     assert b"Synthetic attachment text" not in config.database_path.read_bytes()
 
 
+def test_text_experiment_rejects_non_pdf_filename(setup):
+    client, service, _ = setup
+    response = change(client, "/api/dynamic/experiments", {
+        "body": "Synthetic email",
+        "pdf": {"filename": "sample.txt", "data": base64.b64encode(pdf_bytes("text")).decode()},
+    })
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "invalid_file"
+    assert not service.submitted
+
+
+@pytest.mark.parametrize("same_pdf", [True, False])
+def test_eml_experiment_extracts_uploaded_pdf_once(setup, monkeypatch, same_pdf):
+    from email.message import EmailMessage
+
+    import prodog_gmail.dynamic_api as dynamic_api
+    import prodog_gmail.mail as mail_module
+
+    client, service, _ = setup
+    embedded = pdf_bytes("Synthetic embedded document")
+    uploaded = embedded if same_pdf else pdf_bytes("Synthetic separate document")
+    message = EmailMessage()
+    message["Subject"] = "Synthetic mail"
+    message.set_content("Synthetic body")
+    message.add_attachment(embedded, maintype="application", subtype="pdf", filename="inside.pdf")
+    calls = []
+    extract = mail_module.extract_pdf_text
+
+    def tracked(payload, max_chars):
+        calls.append(payload)
+        return extract(payload, max_chars)
+
+    monkeypatch.setattr(mail_module, "extract_pdf_text", tracked)
+    monkeypatch.setattr(dynamic_api, "extract_pdf_text", tracked)
+    response = change(client, "/api/dynamic/experiments", {
+        "eml": {"filename": "sample.eml", "data": base64.b64encode(message.as_bytes()).decode()},
+        "pdf": {"filename": "upload.pdf", "data": base64.b64encode(uploaded).decode()},
+    })
+    assert response.status_code == 202, response.text
+    assert calls.count(uploaded) == 1
+    assert response.json()["job"]["attachments_count"] == (1 if same_pdf else 2)
+    assert wait_job(client, response.json()["job"]["id"])["status"] == "completed"
+    assert service.submitted
+
+
 @pytest.mark.parametrize("payload,code", [
     ("not-base64!", "invalid_pdf"),
     (base64.b64encode(b"not a PDF").decode(), "pdf_invalid"),

@@ -224,11 +224,13 @@ def install_dynamic_routes(app, session, csrf, limit_requests, get_mail):
             if not re.match(br"[!-9;-~]+:[^\r\n]*\r?\n", raw) or not re.search(br"\r?\n\r?\n", raw):
                 raise ConnectorError("invalid_eml", "올바른 EML 파일을 선택하세요.", 422)
             supplemental = None
+            supplemental_result = None
             if body.pdf:
                 pdf_payload = decode_file(body.pdf, ".pdf", MAX_PDF_BYTES)
-                status, _ = await asyncio.to_thread(
+                supplemental_result = await asyncio.to_thread(
                     extract_pdf_text, pdf_payload, MAX_PDF_TEXT_CHARS
                 )
+                status, _ = supplemental_result
                 if status != "parsed":
                     raise ConnectorError("pdf_" + status, pdf_messages[status], 422)
                 supplemental = (body.pdf.filename, pdf_payload)
@@ -236,6 +238,7 @@ def install_dynamic_routes(app, session, csrf, limit_requests, get_mail):
                 parse_gmail_message,
                 {"raw": base64.urlsafe_b64encode(raw).decode()},
                 supplemental_pdf=supplemental,
+                supplemental_pdf_result=supplemental_result,
             )
             if parsed["body_hash"] is None:
                 raise ConnectorError("invalid_eml", "EML 파일을 읽을 수 없습니다.", 422)
@@ -253,6 +256,8 @@ def install_dynamic_routes(app, session, csrf, limit_requests, get_mail):
             )}
         email = {"subject": body.subject, "body": body.body}
         if body.pdf:
+            if not body.pdf.filename.lower().endswith(".pdf"):
+                raise ConnectorError("invalid_file", "PDF 파일을 선택하세요.", 422)
             try:
                 payload = base64.b64decode(body.pdf.data, validate=True)
             except (binascii.Error, ValueError) as exc:

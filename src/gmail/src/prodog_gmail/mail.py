@@ -161,7 +161,8 @@ def _attachment(part: Message, payload: bytes | None, warnings: list[str]) -> di
 
 
 def parse_gmail_message(
-    message: dict, *, supplemental_pdf: tuple[str, bytes] | None = None
+    message: dict, *, supplemental_pdf: tuple[str, bytes] | None = None,
+    supplemental_pdf_result: tuple[str, str] | None = None,
 ) -> dict:
     """Parse a Gmail ``format=raw`` message with strict size/structure limits.
 
@@ -247,6 +248,15 @@ def parse_gmail_message(
         pdf_remaining = MAX_PDF_TEXT_CHARS
         pdf_count = 0
         supplemental_seen = False
+
+        def extract_attachment(payload: bytes, remaining: int) -> tuple[str, str]:
+            if supplemental_pdf and payload == supplemental_pdf[1] and supplemental_pdf_result:
+                status, text = supplemental_pdf_result
+                if status == "parsed" and len(text) > remaining:
+                    return "limit", ""
+                return status, text
+            return extract_pdf_text(payload, remaining)
+
         stack: list[Message] = [mime]
         while stack:
             part = stack.pop()
@@ -267,7 +277,7 @@ def parse_gmail_message(
                     if pdf_count > MAX_PDF_ATTACHMENTS or pdf_remaining <= 0:
                         status, text = "limit", ""
                     else:
-                        status, text = extract_pdf_text(payload or b"", pdf_remaining)
+                        status, text = extract_attachment(payload or b"", pdf_remaining)
                     metadata["pdf_status"] = status
                     if status == "parsed":
                         result["pdf_texts"].append(text)
@@ -299,7 +309,7 @@ def parse_gmail_message(
             if pdf_count >= MAX_PDF_ATTACHMENTS or pdf_remaining <= 0:
                 status, text = "limit", ""
             else:
-                status, text = extract_pdf_text(payload, pdf_remaining)
+                status, text = extract_attachment(payload, pdf_remaining)
             result["attachments"].append({
                 "filename": filename[:MAX_HEADER_CHARS], "content_type": "application/pdf",
                 "size_bytes": len(payload), "disposition": "attachment", "content_id": "",
