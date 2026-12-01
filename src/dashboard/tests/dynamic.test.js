@@ -106,11 +106,14 @@ test('incomplete execution is not described as an all-clear', () => {
   assert.equal(isActive({ status: 'unreachable' }), true)
   assert.equal(isActive({ status: 'completed' }), false)
 })
-test('linked dynamic checks require a successful static result', () => {
+test('linked dynamic checks require a flagged body or PDF', () => {
   const row = { verdict: 'suspicious', status: 'ok', pending: false }
   assert.equal(canStartDynamic(row), true)
-  assert.equal(canStartDynamic({ ...row, verdict: 'safe' }), true)
+  assert.equal(canStartDynamic({ ...row, verdict: 'safe' }), false)
   assert.equal(canStartDynamic({ ...row, verdict: 'danger' }), true)
+  assert.equal(canStartDynamic({ ...row, verdict: 'safe', pdf_results: [{ status: 'ok', verdict: 'danger' }] }), true)
+  assert.equal(canStartDynamic({ ...row, verdict: 'safe', pdf_results: [{ status: 'ok', verdict: 'suspicious' }] }), true)
+  assert.equal(canStartDynamic({ ...row, verdict: 'safe', pdf_results: [{ status: 'failed', verdict: 'danger' }] }), false)
   assert.equal(canStartDynamic({ ...row, status: 'failed' }), false)
   assert.equal(canStartDynamic({ ...row, pending: true }), false)
 })
@@ -136,7 +139,7 @@ test('inbox updates during submission do not drop later mails or duplicate the f
 test('mail detail separates not run, running, failed and never reads as safe', () => {
   const row = (verdict, dynamic = null) => ({ verdict, pending: false, status: 'ok', dynamic })
   assert.equal(dynamicStatus(row('safe')).phase, 'none')
-  assert.match(dynamicStatus(row('safe')).note, /아직 실행하지 않았어요/)
+  assert.match(dynamicStatus(row('safe')).note, /정적 검사/)
   assert.match(dynamicStatus(row('danger')).note, /아직 실행하지 않았어요/)
   assert.match(dynamicStatus(row('suspicious')).note, /아직 실행하지 않았어요/)
   assert.match(dynamicStatus({ ...row('danger'), status: 'failed' }).note, /1차 검사 결과가 없어/)
@@ -168,9 +171,9 @@ test('score reason explains the verdict with the model thresholds', () => {
   assert.equal(scoreReason(toRow({ ...base, detection: null })), null)
 })
 
-test('safe mails are eligible for dynamic inspection and static failures are not', () => {
-  assert.equal(canStartDynamic({ verdict: 'safe', pending: false, status: 'ok' }), true)
-  assert.equal(canStartDynamic({ verdict: 'safe', pending: false, status: 'incomplete' }), true)
+test('safe mails are not eligible for dynamic inspection and static failures are not', () => {
+  assert.equal(canStartDynamic({ verdict: 'safe', pending: false, status: 'ok' }), false)
+  assert.equal(canStartDynamic({ verdict: 'safe', pending: false, status: 'incomplete' }), false)
   assert.equal(canStartDynamic({ verdict: null, pending: false, status: 'failed' }), false)
 })
 
@@ -191,10 +194,10 @@ test('failed dynamic inspection is not presented as a completed safe result', ()
   assert.equal(stateOf({ ...row, dynamicSubmitError: 'unavailable' }), 'failed')
 })
 
-test('a safe static result stays pending until dynamic inspection completes without observations', () => {
+test('a safe static result is final without a dynamic inspection', () => {
   const row = toRow({ id: 'mail', body_hash: 'hash', warnings: [], attachments: [],
     detection: { status: 'ok', verdict: 'safe', static_score: 2 } })
-  assert.equal(stateOf(row), 'pending')
+  assert.equal(stateOf(row), 'safe')
   assert.equal(stateOf({ ...row, dynamic: { status: 'running' } }), 'pending')
   assert.equal(stateOf({ ...row, dynamic: { status: 'completed', observation: 'unknown' } }), 'incomplete')
   assert.equal(stateOf({ ...row, dynamic: { status: 'completed', observation: 'not_observed' } }), 'safe')

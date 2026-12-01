@@ -3,7 +3,10 @@ const LABELS = { queued: '검사 대기', submitting: '실행 준비', running: 
   unreachable: '연결 확인 필요', stopped: '중지됨', failed: '검사 실패', incomplete: '검사 미완료',
   unavailable: '동적 검사 연결 필요', not_configured: '모델 미설정' }
 export const isActive = (job) => ACTIVE.has(job?.status)
-export const canStartDynamic = (row) => !row.pending && row.status !== 'failed' && ['safe', 'suspicious', 'danger'].includes(row.verdict)
+export const canStartDynamic = (row) => !row.pending && row.status !== 'failed' && (
+  ['suspicious', 'danger'].includes(row.verdict) ||
+  (row.pdf_results ?? []).some((result) => result.status === 'ok' && ['suspicious', 'danger'].includes(result.verdict))
+)
 export const isLinkedDynamicJob = (job) => job?.source === 'gmail'
 export const matchesDynamicJob = (row, job) => Boolean(row.body_hash && job && job.mail_id === row.id && job.body_hash === row.body_hash)
 
@@ -30,7 +33,8 @@ export function dynamicStatus(row) {
   if (!job) {
     const runnable = canStartDynamic(row)
     const note = row.pending || row.status === 'failed' ? '1차 검사 결과가 없어 동적 검사를 시작하지 않았어요.'
-      : `아직 실행하지 않았어요. ${NOT_SAFE}`
+      : runnable ? `아직 실행하지 않았어요. ${NOT_SAFE}`
+      : `정적 검사에서 의심·위험으로 판정된 내용이 없어 동적 검사를 실행하지 않았어요. ${NOT_SAFE}`
     return { phase: 'none', label: '실행 안 함', note, runnable }
   }
   const label = dynamicLabel(job)

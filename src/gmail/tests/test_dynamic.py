@@ -580,41 +580,84 @@ def test_unconfigured_mail_stays_out_of_dynamic_queue(setup):
     assert service.submitted == []
 
 
-def test_safe_body_with_dangerous_pdf_runs_dynamic_with_pdf_text(setup, monkeypatch):
+@pytest.mark.parametrize(("pdf_probability", "verdict"), [(0.2, "suspicious"), (0.9, "danger")])
+def test_safe_body_with_flagged_pdf_runs_dynamic_with_pdf_text(
+    setup, monkeypatch, pdf_probability, verdict
+):
     client, service, _ = setup
-    pdf_note = "Synthetic PDF requiring a danger verdict"
+    pdf_note = "Synthetic PDF requiring a flagged verdict"
     monkeypatch.setattr(
         "prodog_gmail.app.demo_messages", lambda: [mail_with_pdfs(pdf_bytes(pdf_note))]
     )
 
     class PdfScore:
         def predict_proba(self, texts):
-            return np.array([[0.1, 0.9] if pdf_note in text else [0.99, 0.01] for text in texts])
+            return np.array(
+                [[1 - pdf_probability, pdf_probability] if pdf_note in text else [0.99, 0.01]
+                 for text in texts]
+            )
 
     client.app.state.detector = artifact() | {"pipeline": PdfScore()}
     mail = client.get("/api/mails").json()["messages"][0]
     assert mail["detection"]["verdict"] == "safe"
-    assert mail["detection"]["pdf_results"][0]["verdict"] == "danger"
+    assert mail["detection"]["pdf_results"][0]["verdict"] == verdict
 
     response = change(client, f"/api/dynamic/mail/{mail['id']}")
     assert response.status_code == 202, response.text
     job = wait_job(client, response.json()["job"]["id"])
     assert job["status"] == "completed"
     assert job["static_detection"]["verdict"] == "safe"
-    assert job["static_detection"]["pdf_results"][0]["verdict"] == "danger"
+    assert job["static_detection"]["pdf_results"][0]["verdict"] == verdict
     assert job["pdf_attachments_count"] == 1
     assert pdf_note in service.submitted[0]["email"]["body"]
 
 
-def test_safe_mail_without_pdf_runs_dynamic(setup):
+def test_safe_mail_without_pdf_is_not_sent_to_dynamic(setup):
     client, service, _ = setup
     client.app.state.detector = artifact(probability=0.01)
-    response = change(client, f"/api/dynamic/mail/{mail_id(client)}")
-    assert response.status_code == 202, response.text
-    job = wait_job(client, response.json()["job"]["id"])
-    assert job["status"] == "completed"
-    assert job["static_detection"]["verdict"] == "safe"
-    assert len(service.submitted) == 1
+    path = f"/api/dynamic/mail/{mail_id(client)}"
+    for suffix in ("", "?start=true", "?retry=true"):
+        response = change(client, path + suffix)
+        assert response.status_code == 200
+        assert response.json()["reason"] == "not_flagged"
+    assert service.submitted == []
+
+
+def test_safe_body_and_safe_pdf_are_not_sent_to_dynamic(setup, monkeypatch):
+    client, service, _ = setup
+    monkeypatch.setattr(
+        "prodog_gmail.app.demo_messages", lambda: [mail_with_pdfs(pdf_bytes("Ordinary agenda"))]
+    )
+    client.app.state.detector = artifact(probability=0.01)
+    mail = client.get("/api/mails").json()["messages"][0]
+    assert mail["detection"]["pdf_results"][0]["verdict"] == "safe"
+    response = change(client, f"/api/dynamic/mail/{mail['id']}")
+    assert response.status_code == 200
+    assert response.json()["reason"] == "not_flagged"
+    assert service.submitted == []
+
+
+def test_safe_body_with_failed_pdf_scan_is_not_considered_ready(setup, monkeypatch):
+    client, service, _ = setup
+    pdf_note = "Synthetic PDF with failed scan"
+    monkeypatch.setattr(
+        "prodog_gmail.app.demo_messages", lambda: [mail_with_pdfs(pdf_bytes(pdf_note))]
+    )
+
+    class PdfScore:
+        def predict_proba(self, texts):
+            if any(pdf_note in text for text in texts):
+                raise RuntimeError("PDF scan failed")
+            return np.array([[0.99, 0.01] for _ in texts])
+
+    client.app.state.detector = artifact() | {"pipeline": PdfScore()}
+    mail = client.get("/api/mails").json()["messages"][0]
+    assert mail["detection"]["verdict"] == "safe"
+    assert mail["detection"]["pdf_results"][0]["status"] == "failed"
+    response = change(client, f"/api/dynamic/mail/{mail['id']}")
+    assert response.status_code == 200
+    assert response.json()["reason"] == "static_not_ready"
+    assert service.submitted == []
 
 
 def test_foreign_account_cannot_read_or_stop_a_job(setup):

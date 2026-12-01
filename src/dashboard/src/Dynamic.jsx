@@ -183,7 +183,7 @@ export default function Dynamic() {
   const save = async () => {
     const data = await dynamic('/settings', { method: 'PUT', body: form })
     setForm(data.settings)
-    setNotice(data.settings.auto_submit ? '설정을 저장했습니다. 받은편지함을 열면 정적 검사된 메일을 자동으로 등록합니다.' : '설정을 저장했습니다.')
+    setNotice(data.settings.auto_submit ? '설정을 저장했습니다. 받은편지함을 열면 본문 또는 PDF가 의심·위험인 메일을 자동으로 등록합니다.' : '설정을 저장했습니다.')
   }
   const selectJob = (job) => {
     setSelected(job.id)
@@ -203,7 +203,7 @@ export default function Dynamic() {
     <header className="page-head"><div><p className="dynamic-eyebrow">2차 분석 · 에이전트 동작 관찰</p><h1>동적 검사</h1></div>
       <div className="ctl-row"><span className="tag">로컬 실험 환경</span><button className="btn" disabled={!!busy} onClick={() => action('refresh', async () => { await Promise.all([loadJobs(), loadPrompts(), loadModels()]); setNotice('최신 상태를 불러왔습니다.') })}>상태 새로고침</button></div>
     </header>
-    <p className="dynamic-lead">정적 검사된 메일과 추출한 PDF 텍스트를 격리된 에이전트에 전달하고, 도구 요청과 확인된 효과를 살펴봅니다.</p>
+    <p className="dynamic-lead">본문 또는 PDF가 정적 검사에서 의심·위험으로 분류된 메일과 추출한 PDF 텍스트를 격리된 에이전트에 전달하고, 도구 요청과 확인된 효과를 살펴봅니다.</p>
     {error && <div className="dynamic-notice error" role="alert">{error}</div>}
     {notice && <div className="dynamic-notice" role="status">{notice}</div>}
     {ready && !staticReady && <div className="dynamic-notice">1차 분류 모델이 아직 연결되지 않았습니다. 자동 메일 검사는 모델 연결 후 시작되며, 아래 수동 실험은 별도로 사용할 수 있습니다.</div>}
@@ -240,7 +240,7 @@ export default function Dynamic() {
     </section>
 
     <section className="panel">
-      <div className="panel-head"><h2>모델 연결 및 자동 검사</h2><label className="dynamic-switch"><input type="checkbox" checked={form.auto_submit} onChange={(e) => patch('auto_submit', e.target.checked)} />정적 검사된 메일 자동 전달</label></div>
+      <div className="panel-head"><h2>모델 연결 및 자동 검사</h2><label className="dynamic-switch"><input type="checkbox" checked={form.auto_submit} onChange={(e) => patch('auto_submit', e.target.checked)} />의심·위험 메일 자동 전달</label></div>
       <form className="panel-body dynamic-stack" onSubmit={(e) => { e.preventDefault(); action('save', save) }}>
         <div className="dynamic-form-grid">
           <label>Ollama 주소<input required value={form.base_url} onChange={(e) => patch('base_url', e.target.value)} /></label>

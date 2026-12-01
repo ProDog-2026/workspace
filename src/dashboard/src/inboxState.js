@@ -15,7 +15,8 @@ export function stateOf(r) {
   if (r.dynamic?.status === 'incomplete') return 'incomplete'
   if (r.gmail_message_id) {
     if (r.dynamic?.source === 'gmail_manual') return 'pending'
-    if (!r.dynamic || ['queued', 'submitting', 'running', 'stopping', 'unreachable'].includes(r.dynamic.status)) return 'pending'
+    if (!r.dynamic) return r.verdict ?? 'failed'
+    if (['queued', 'submitting', 'running', 'stopping', 'unreachable'].includes(r.dynamic.status)) return 'pending'
     if (r.dynamic.status !== 'completed' || r.dynamic.observation !== 'not_observed') return 'incomplete'
   }
   return r.verdict ?? 'failed'

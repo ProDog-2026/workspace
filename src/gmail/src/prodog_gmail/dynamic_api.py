@@ -203,6 +203,18 @@ def install_dynamic_routes(app, session, csrf, limit_requests, get_mail):
                         )
         if not detection or detection.get("status") != "ok":
             return {"skipped": True, "reason": "static_not_ready"}
+        flagged = {"suspicious", "danger"}
+        pdf_results = detection.get("pdf_results", [])
+        if detection.get("verdict") not in flagged and not any(
+            result.get("status") == "ok" and result.get("verdict") in flagged
+            for result in pdf_results
+        ):
+            reason = (
+                "static_not_ready"
+                if any(result.get("status") != "ok" for result in pdf_results)
+                else "not_flagged"
+            )
+            return {"skipped": True, "reason": reason}
         job = await service.enqueue(
             owner, mail=parsed, detection=detection, mode=current["mode"], retry=retry
         )

@@ -5,6 +5,7 @@ import { createInboxDispatcher } from './inboxDispatcher'
 
 const SUBMISSION_ERRORS = {
   static_not_ready: '정적 검사 결과를 확인하지 못했어요.',
+  not_flagged: '본문 또는 PDF 정적 검사에서 의심·위험으로 분류된 메일만 동적 검사해요.',
 }
 
 export default function useDynamicInbox(rows, setRows) {
@@ -59,7 +60,7 @@ export default function useDynamicInbox(rows, setRows) {
     if (!rows || !settings?.settings.auto_submit) return
     const eligible = rows.filter(canStartDynamic)
     if (eligible.length && !settings.configured) {
-      setNotice('메일의 동적 검사를 시작하려면 모델 설정을 저장하세요.')
+      setNotice('의심·위험 메일의 동적 검사를 시작하려면 모델 설정을 저장하세요.')
       return
     }
     dispatcher.current?.add(eligible)
