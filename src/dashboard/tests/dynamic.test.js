@@ -1,9 +1,21 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { canStartDynamic, dynamicLabel, dynamicStatus, eligible, isActive, mergeDynamicJob, observedFindings } from '../src/dynamicState.js'
+import { canStartDynamic, dynamicError, dynamicLabel, dynamicStatus, eligible, isActive, mergeDynamicJob, observedFindings } from '../src/dynamicState.js'
 import { dynamic, pdfResultLabel, scoreReason, toRow, UNREACHABLE } from '../src/api.js'
 import { stateOf } from '../src/inboxState.js'
 import { createInboxDispatcher } from '../src/inboxDispatcher.js'
+
+test('dynamic limit errors explain the matching setting and retry action', () => {
+  assert.match(dynamicError('dynamic_llm_call_limit'), /최대.*호출.*다시 검사/)
+  assert.match(dynamicError('dynamic_time_limit'), /전체.*시간.*다시 검사/)
+  assert.match(dynamicError('dynamic_output_token_limit'), /응답.*토큰.*다시 검사/)
+  assert.match(dynamicError('dynamic_tool_limit'), /도구.*제한/)
+  assert.match(dynamicError('dynamic_incomplete', 'llm_calls'), /최대.*호출.*다시 검사/)
+  assert.match(dynamicError('dynamic_incomplete', 'output_tokens'), /응답.*토큰.*다시 검사/)
+  assert.match(dynamicError('dynamic_incomplete', 'total_time'), /전체.*시간.*다시 검사/)
+  assert.match(dynamicError('dynamic_incomplete', 'unknown'), /시간·호출 한도/)
+  assert.match(dynamicError('dynamic_environment_not_ready'), /자동으로 다시 시도/)
+})
 
 test('a suspicious mail is displayed as danger as soon as dynamic evidence is observed', () => {
   const message = { id: 'mail', body_hash: 'hash', warnings: [], attachments: [],

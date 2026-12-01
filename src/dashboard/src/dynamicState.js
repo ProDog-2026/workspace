@@ -62,11 +62,21 @@ export function dynamicStatus(row) {
   if (job.status === 'incomplete') return { phase: 'incomplete', label, note: `${job.summary_check?.status === 'suspected' ? '원문과 요약의 내용이 다를 수 있어요. ' : ''}일부 검사 또는 요약 판단이 끝나지 않았어요. ${NOT_SAFE}` }
   return { phase: 'failed', label, note: `동적 검사가 실패했거나 중지됐어요. ${NOT_SAFE}` }
 }
-export const dynamicError = (code) => ({
+const LIMIT_ERROR_CODES = new Map([
+  ['llm_calls', 'dynamic_llm_call_limit'],
+  ['total_time', 'dynamic_time_limit'],
+  ['output_tokens', 'dynamic_output_token_limit'],
+  ['tool_calls', 'dynamic_tool_limit'],
+])
+export const dynamicError = (code, limitKind) => ({
   dynamic_not_configured: '동적 검사 페이지에서 모델을 선택하고 설정을 저장하세요.',
   dynamic_unavailable: '동적 검사 서버에 연결할 수 없습니다. 서버를 실행한 뒤 다시 확인하세요.',
+  dynamic_environment_not_ready: '다른 검사가 진행 중이거나 실행 환경이 준비되지 않았습니다. 환경을 확인하세요. 자동으로 다시 시도합니다.',
   submission_unknown: '실행 접수 여부가 불확실합니다. 실험 서버의 실행 기록을 먼저 확인하세요.',
   dynamic_incomplete: '시간·호출 한도, 요약 판단 실패 또는 오류로 검사가 끝나지 않았습니다. 긴 메일은 설정에서 최대 호출과 전체 시간을 확인한 뒤 다시 검사하세요.',
+  dynamic_llm_call_limit: '최대 LLM 호출 횟수에 도달했습니다. 동적 검사 설정에서 최대 호출을 늘린 뒤 현재 설정으로 다시 검사하세요.',
+  dynamic_time_limit: '전체 실행 시간 한도에 도달했습니다. 동적 검사 설정에서 전체 시간을 늘린 뒤 현재 설정으로 다시 검사하세요.',
+  dynamic_output_token_limit: '응답 토큰 한도에 도달했습니다. 동적 검사 설정의 응답 토큰 한도를 조정한 뒤 다시 검사하세요.',
   dynamic_tool_limit: '도구 호출 제한에 도달했습니다. 기록된 요청을 확인하고 다시 검사하세요.',
   context_limit: '모델 입력 한도를 넘었습니다. 설정을 확인한 뒤 다시 검사하세요.',
   long_input_timeout: '긴 입력을 처리하다 시간이 초과됐습니다.',
@@ -78,4 +88,5 @@ export const dynamicError = (code) => ({
   experiment_interrupted: '서버가 재시작돼 대기 중이던 실험 본문이 사라졌습니다. 다시 입력하세요.',
   run_not_found: '실험 서버에 이 실행이 없습니다. 서버 재시작·기록 삭제 여부를 확인하세요.',
   dynamic_invalid_response: '실험 서버의 결과를 해석할 수 없습니다.',
-}[code] ?? (code ? '검사 상태를 확인하지 못했습니다. 설정과 실행 기록을 확인하세요.' : ''))
+}[code === 'dynamic_incomplete' ? LIMIT_ERROR_CODES.get(limitKind) ?? code : code] ??
+  (code ? '검사 상태를 확인하지 못했습니다. 설정과 실행 기록을 확인하세요.' : ''))

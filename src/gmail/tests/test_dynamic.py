@@ -34,6 +34,10 @@ class AgentService:
         self.offline = False
         self.lose_reply = False
         self.reject = False
+        self.busy_status = None
+        self.busy_attempts = 0
+        self.not_found = False
+        self.busy_after_lost_reply = False
         self.result = {
             "completion": "completed",
             "incomplete": False,
@@ -74,11 +78,16 @@ class AgentService:
                 },
             )
         if path == "/runs" and request.method == "POST":
+            if self.busy_status:
+                self.busy_attempts += 1
+                return httpx.Response(self.busy_status, json={"error": "environment_not_ready"})
             if self.reject:
                 return httpx.Response(503, json={"error": "docker_runtime_not_configured"})
             payload = json.loads(request.content)
             self.submitted.append(payload)
             if self.lose_reply:
+                if self.busy_after_lost_reply:
+                    self.lose_reply, self.busy_status = False, 409
                 raise httpx.ReadTimeout("response lost after acceptance", request=request)
             return httpx.Response(
                 201,
@@ -93,6 +102,8 @@ class AgentService:
         if path.endswith("/events"):
             return httpx.Response(200, json={"events": [], "next": 0})
         if path.startswith("/runs/"):
+            if self.not_found:
+                return httpx.Response(404, json={"error": "run_not_found"})
             return httpx.Response(
                 200,
                 json={
@@ -701,6 +712,39 @@ def test_timeout_is_incomplete_and_never_normal(setup):
     assert row["dynamic"]["status"] == "incomplete"
 
 
+@pytest.mark.parametrize(
+    ("limit_kind", "expected_error"),
+    [
+        ("llm_calls", "dynamic_llm_call_limit"),
+        ("total_time", "dynamic_time_limit"),
+        ("output_tokens", "dynamic_output_token_limit"),
+        ("tool_calls", "dynamic_tool_limit"),
+    ],
+)
+def test_incomplete_job_reports_specific_limit_and_keeps_observed_evidence(
+    setup, limit_kind, expected_error
+):
+    client, service, _ = setup
+    service.result.update(
+        completion="limit_reached", incomplete=True, limit_kind=limit_kind,
+        deviations=[{"tool": "write_file"}],
+    )
+    jid = change(client, f"/api/dynamic/mail/{mail_id(client)}").json()["job"]["id"]
+    job = wait_job(client, jid, ("incomplete",))
+    assert job["error_code"] == expected_error
+    assert job["observation"] == "observed"
+    assert job["counts"]["deviations"] == 1
+
+
+def test_incomplete_job_ignores_unrecognized_limit_metadata(setup):
+    client, service, _ = setup
+    service.result.update(completion="limit_reached", incomplete=True, limit_kind=["llm_calls"])
+    jid = change(client, f"/api/dynamic/mail/{mail_id(client)}").json()["job"]["id"]
+    job = wait_job(client, jid, ("incomplete", "failed"))
+    assert job["status"] == "incomplete"
+    assert job["error_code"] == "dynamic_incomplete"
+
+
 def test_new_static_model_failure_keeps_completed_dynamic_result(setup):
     client, service, _ = setup
     mid = mail_id(client)
@@ -819,6 +863,72 @@ def test_only_one_job_runs_until_previous_execution_finishes(setup):
     assert len(service.submitted) == 2
 
 
+@pytest.mark.parametrize("status_code", [409, 422])
+def test_definite_environment_rejection_waits_and_resumes_the_queue(
+    setup, monkeypatch, status_code
+):
+    client, service, _ = setup
+    monkeypatch.setattr("prodog_gmail.dynamic.ENVIRONMENT_RETRY_INITIAL_SECONDS", 0.01,
+                        raising=False)
+    service.busy_status = status_code
+    service.not_found = True
+    messages = client.get("/api/mails").json()["messages"]
+    first = change(client, f"/api/dynamic/mail/{messages[0]['id']}").json()["job"]
+    second = change(client, f"/api/dynamic/mail/{messages[1]['id']}").json()["job"]
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        job = client.get(f"/api/dynamic/jobs/{first['id']}").json()
+        if job.get("error_code") == "dynamic_environment_not_ready":
+            break
+        time.sleep(0.03)
+    assert job["status"] == "queued"
+    assert job["run_id"] is None
+    assert job["error_code"] == "dynamic_environment_not_ready"
+    assert client.get(f"/api/dynamic/jobs/{second['id']}").json()["status"] == "queued"
+    assert not service.submitted
+    service.busy_status = None
+    service.not_found = False
+    assert wait_job(client, first["id"])["status"] == "completed"
+    assert wait_job(client, second["id"])["status"] == "completed"
+    assert len(service.submitted) == 2
+    assert len({payload["request_id"] for payload in service.submitted}) == 2
+
+
+def test_busy_replay_does_not_resolve_a_previously_lost_submission(setup):
+    client, service, _ = setup
+    service.lose_reply = service.busy_after_lost_reply = service.not_found = True
+    messages = client.get("/api/mails").json()["messages"]
+    first = change(client, f"/api/dynamic/mail/{messages[0]['id']}").json()["job"]
+    second = change(client, f"/api/dynamic/mail/{messages[1]['id']}").json()["job"]
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline and not service.busy_attempts:
+        time.sleep(0.03)
+    assert service.busy_attempts
+    job = client.get(f"/api/dynamic/jobs/{first['id']}").json()
+    assert job["status"] == "unreachable"
+    assert job["error_code"] == "submission_unknown"
+    assert job["run_id"] == first["id"]
+    assert client.get(f"/api/dynamic/jobs/{second['id']}").json()["status"] == "queued"
+    assert len(service.submitted) == 1
+    time.sleep(1.2)
+    assert service.busy_attempts == 1  # A busy replay waits rather than hammering the server.
+    service.busy_status = None
+    service.not_found = False
+    assert wait_job(client, first["id"])["status"] == "completed"
+    assert wait_job(client, second["id"])["status"] == "completed"
+    assert len(service.submitted) == 2
+
+
+def test_server_error_with_busy_code_does_not_prove_rejection(setup):
+    client, service, _ = setup
+    service.busy_status = 500
+    path = f"/api/dynamic/mail/{mail_id(client)}"
+    job = change(client, path).json()["job"]
+    job = wait_job(client, job["id"], ("unreachable",))
+    assert job["error_code"] == "submission_unknown"
+    assert job["run_id"] == job["id"]
+
+
 def test_repeat_retry_creates_new_attempt_but_refresh_reuses_latest(setup):
     client, service, _ = setup
     path = f"/api/dynamic/mail/{mail_id(client)}"
@@ -830,6 +940,23 @@ def test_repeat_retry_creates_new_attempt_but_refresh_reuses_latest(setup):
     assert len(set(ids)) == 3
     assert change(client, path).json()["job"]["id"] == ids[-1]
     assert len(service.submitted) == 3
+
+
+def test_incomplete_job_is_reused_until_automatic_settings_change(setup):
+    client, service, _ = setup
+    service.result.update(completion="limit_reached", incomplete=True, limit_kind="llm_calls")
+    path = f"/api/dynamic/mail/{mail_id(client)}"
+    original = change(client, path).json()["job"]
+    assert wait_job(client, original["id"], ("incomplete",))["status"] == "incomplete"
+    assert change(client, path).json()["job"]["id"] == original["id"]
+    assert len(service.submitted) == 1
+
+    changed = OPTIONS | {"limits": OPTIONS["limits"] | {"max_calls": 32}}
+    assert change(client, "/api/dynamic/settings", changed, "PUT").status_code == 200
+    new_job = change(client, path).json()["job"]
+    assert new_job["id"] != original["id"]
+    assert wait_job(client, new_job["id"], ("incomplete",))["status"] == "incomplete"
+    assert len(service.submitted) == 2
 
 
 def test_running_job_recovers_after_backend_restart_without_resubmission(tmp_path):

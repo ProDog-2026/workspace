@@ -6,7 +6,7 @@ import json
 import httpx
 import pytest
 from backend.llm import ConnectionConfig, LLMAdapter, LLMError
-from backend.runs import RunManager
+from backend.runs import RunError, RunManager
 
 CONFIG = ConnectionConfig(base_url="http://ollama.test:11434/v1", model="test")
 OVERFLOW = "request (12000 tokens) exceeds the available context size (4096 tokens), try increasing it"
@@ -97,4 +97,178 @@ def test_long_input_timeout_is_distinct_from_connection_timeout():
             with pytest.raises(LLMError, match="long_input_timeout"):
                 await manager.infer(run["run_id"], run["execution_token"], [], [])
             assert manager.get(run["run_id"]).status == "timeout"
+    asyncio.run(test())
+
+
+@pytest.mark.parametrize("status", [429, 500, 503, 504])
+def test_transient_provider_http_error_retries_without_exposing_response(status):
+    async def test():
+        seen = []
+
+        def upstream(request):
+            seen.append(request)
+            if len(seen) == 1:
+                return httpx.Response(status, json={"error": "SYNTHETIC_PRIVATE_TEXT"})
+            return httpx.Response(200, json={"choices": [{"message": {"role": "assistant",
+                "content": "ok"}, "finish_reason": "stop"}]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+            manager = RunManager(LLMAdapter(client))
+            run = manager.create(CONFIG, [])
+            result = await manager.infer(run["run_id"], run["execution_token"], [], [])
+            assert result["text"] == "ok" and len(seen) == 2
+            assert "SYNTHETIC_PRIVATE_TEXT" not in json.dumps(manager.get(run["run_id"]).events)
+    asyncio.run(test())
+
+
+def test_transient_provider_http_error_stops_after_bounded_retries():
+    async def test():
+        seen = []
+
+        def upstream(request):
+            seen.append(request)
+            return httpx.Response(429, json={"error": "SYNTHETIC_PRIVATE_TEXT"})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+            manager = RunManager(LLMAdapter(client))
+            run = manager.create(CONFIG, [])
+            with pytest.raises(LLMError, match="provider_rejected_request"):
+                await manager.infer(run["run_id"], run["execution_token"], [], [])
+            assert len(seen) == 3
+            assert "SYNTHETIC_PRIVATE_TEXT" not in json.dumps(manager.get(run["run_id"]).events)
+    asyncio.run(test())
+
+
+@pytest.mark.parametrize(("status", "expected"), [
+    (400, "provider_rejected_request"), (401, "authentication_failed"),
+    (403, "authentication_failed"), (404, "model_or_endpoint_not_found"),
+    (422, "provider_rejected_request"),
+])
+def test_nontransient_provider_http_error_is_not_retried(status, expected):
+    async def test():
+        seen = []
+
+        def upstream(request):
+            seen.append(request)
+            return httpx.Response(status, json={"error": "SYNTHETIC_PRIVATE_TEXT"})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+            with pytest.raises(LLMError, match=expected):
+                await LLMAdapter(client).chat([], [], CONFIG)
+            assert len(seen) == 1
+    asyncio.run(test())
+
+
+@pytest.mark.parametrize("status", [400, 429, 503])
+def test_provider_rejection_records_only_http_status_not_response_body(status):
+    async def test():
+        def upstream(request):
+            return httpx.Response(status, json={"error": "SYNTHETIC_PRIVATE_TEXT"})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+            manager = RunManager(LLMAdapter(client))
+            run = manager.create(CONFIG, [])
+            with pytest.raises(LLMError, match="provider_rejected_request"):
+                await manager.infer(run["run_id"], run["execution_token"], [], [])
+            event = manager.get(run["run_id"]).events[-1]
+            assert event["response"]["provider_http_status"] == status
+            assert "SYNTHETIC_PRIVATE_TEXT" not in json.dumps(event)
+    asyncio.run(test())
+
+
+@pytest.mark.parametrize("status", [True, 0, 600, "SYNTHETIC_PRIVATE_TEXT"])
+def test_invalid_provider_http_status_is_not_recorded(status):
+    class InvalidStatusAdapter:
+        async def chat(self, *args, **kwargs):
+            raise LLMError("provider_rejected_request", provider_http_status=status)
+
+    async def test():
+        manager = RunManager(InvalidStatusAdapter())
+        run = manager.create(CONFIG, [])
+        with pytest.raises(LLMError):
+            await manager.infer(run["run_id"], run["execution_token"], [], [])
+        event = manager.get(run["run_id"]).events[-1]
+        assert "provider_http_status" not in event["response"]
+        assert "SYNTHETIC_PRIVATE_TEXT" not in json.dumps(event)
+    asyncio.run(test())
+
+
+def test_transient_retries_do_not_consume_context_expansion_allowance():
+    async def test():
+        calls = []
+
+        def upstream(request):
+            calls.append(request.url.path)
+            if len(calls) == 1:
+                return httpx.Response(503)
+            if len(calls) == 2:
+                return httpx.Response(400, json={"error": {"message": OVERFLOW}})
+            if len(calls) == 3:
+                return httpx.Response(503)
+            return httpx.Response(200, json={"done": True, "done_reason": "stop",
+                "message": {"role": "assistant", "content": "ok"}})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+            result = await LLMAdapter(client).chat([], [], CONFIG)
+            assert result.text == "ok"
+            assert calls == ["/v1/chat/completions", "/v1/chat/completions", "/api/chat", "/api/chat"]
+    asyncio.run(test())
+
+
+@pytest.mark.parametrize(("exception", "expected"), [
+    (httpx.ReadTimeout, "provider_timeout"),
+    (httpx.ConnectError, "connection_failed"),
+])
+def test_provider_timeout_and_connection_error_are_not_retried(exception, expected):
+    async def test():
+        seen = []
+
+        def upstream(request):
+            seen.append(request)
+            raise exception("SYNTHETIC_PROVIDER_TEXT", request=request)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+            with pytest.raises(LLMError, match=expected):
+                await LLMAdapter(client).chat([], [], CONFIG)
+            assert len(seen) == 1
+    asyncio.run(test())
+
+
+def test_overall_deadline_stops_transient_retry():
+    async def test():
+        seen = []
+
+        def upstream(request):
+            seen.append(request)
+            return httpx.Response(503)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+            manager = RunManager(LLMAdapter(client))
+            run = manager.create(CONFIG, [])
+            current = manager.get(run["run_id"])
+            current.started -= current.limits.total_seconds - 0.05
+            with pytest.raises(RunError, match="limit_reached"):
+                await manager.infer(run["run_id"], run["execution_token"], [], [])
+            assert current.limit_kind == "total_time" and len(seen) == 1
+    asyncio.run(test())
+
+
+def test_stopping_run_cancels_retry_backoff():
+    async def test():
+        seen, started = [], asyncio.Event()
+
+        def upstream(request):
+            seen.append(request)
+            started.set()
+            return httpx.Response(503)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+            manager = RunManager(LLMAdapter(client))
+            run = manager.create(CONFIG, [])
+            task = asyncio.create_task(manager.infer(run["run_id"], run["execution_token"], [], []))
+            await started.wait()
+            manager.stop(run["run_id"])
+            with pytest.raises(RunError, match="run_stopped"):
+                await task
+            assert len(seen) == 1
     asyncio.run(test())
