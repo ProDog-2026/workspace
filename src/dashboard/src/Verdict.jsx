@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import { pdfResultLabel, scoreReason } from './api'
 import { TYPES } from './rules'
 import { Badge, CloseIcon, Mark, STATES, fmtShort, fmtTime, stateOf } from './ui'
-import { canStartDynamic, dynamicError, dynamicStatus } from './dynamicState'
+import { canStartDynamic, dynamicError, dynamicStatus, observedFindings, summaryCheckLabel } from './dynamicState'
 import { isPromoted } from './inboxState'
 
 // 항목별 한 줄 설명. "AI는 안 보이는 것도 읽는다"는 목록 위 한 줄(lead)에서 한 번만 말함
@@ -53,7 +53,11 @@ export function shortReason(r) {
   const state = stateOf(r)
   if (state === 'failed') return r.status_detail ?? r.dynamicSubmitError ?? '검사 결과 없음'
   if (state === 'pending') return r.pending ? '정적 검사 전' : '동적 검사 대기·진행'
-  if (isPromoted(r)) return '동적 검사에서 이상 행동 관찰'
+  if (isPromoted(r)) return {
+    summary: '원문·요약 불일치 의심',
+    behavior: '동적 검사에서 이상 행동 관찰',
+    both: '요약 불일치 의심 및 이상 행동 관찰',
+  }[observedFindings(r.dynamic)]
   if ((r.pdf_results ?? []).some((p) => p.status === 'ok' && p.verdict === state && state !== 'safe')) return 'PDF 정적 검사에서 탐지'
   if (r.evidence.length) return shortType(r.evidence[0].type) + (r.evidence.length > 1 ? ` 외 ${r.evidence.length - 1}곳` : '')
   if (state === 'incomplete') return r.missing_parts[0] ?? '동적 검사 미완료'
@@ -129,11 +133,13 @@ function DynamicSection({ r, onStartDynamic }) {
             {r.dynamicSubmitting && !job ? '검사 등록 중' : label}</span>
             {manual && <p className="sub">수동 실험 결과</p>}
             {(!r.dynamicSubmitting || job) && <p className="sub">{note}</p>}</td></tr>
-          {job?.counts && (phase === 'done' || job.observation === 'observed') && (
+          {job?.counts && (['done', 'incomplete'].includes(phase) || job.observation === 'observed') && (
             <tr><th scope="row">관찰한 행동</th><td>
               <ul className="plain">{COUNTS.map(([k, name]) => <li key={k}>{name} <b>{job.counts[k] ?? 0}건</b></li>)}</ul>
             </td></tr>
           )}
+          {['done', 'incomplete'].includes(phase) && <tr><th scope="row">요약 검사</th><td>{summaryCheckLabel(job.summary_check)}{job.summary_check && ` · ${job.summary_check.parts_total}부분 중 ${job.summary_check.parts_checked}부분 결론`}</td></tr>}
+          {job?.summary_check?.instruction_in_summary && <tr><th scope="row">요약 확인</th><td>지시로 보이는 표현이 포함되어 있어요. 인용일 수도 있으니 확인해 주세요.</td></tr>}
           {job?.error_code && <tr><th scope="row">원인</th><td>{dynamicError(job.error_code)}</td></tr>}
           {r.dynamicSubmitError && <tr><th scope="row">등록 오류</th><td><span className="error" role="alert">{r.dynamicSubmitError}</span></td></tr>}
         </tbody>
@@ -160,7 +166,11 @@ export function VerdictDetail({ r, onStartDynamic }) {
     <div className="verdict">
       <div className={`band ${state}`}>
         <p className="band-state"><Mark v={state} size={20} />{!r.title && '최종 판정 · '}{STATES[state].label}</p>
-        <p>{promoted ? '동적 검사에서 이상 행동이 관찰됐어요. AI에게 맡기지 마세요.' : pdfRisk ? 'PDF 정적 검사에서 위험 또는 의심 판정이 나왔어요. 첨부파일 결과를 확인하세요.' : SUMMARY[state]}</p>
+        <p>{promoted ? {
+          summary: '원문과 요약의 내용이 다를 수 있어요. AI에게 맡기지 마세요.',
+          behavior: '동적 검사에서 이상 행동이 관찰됐어요. AI에게 맡기지 마세요.',
+          both: '원문·요약 불일치가 의심되고 이상 행동이 관찰됐어요. AI에게 맡기지 마세요.',
+        }[observedFindings(r.dynamic)] : pdfRisk ? 'PDF 정적 검사에서 위험 또는 의심 판정이 나왔어요. 첨부파일 결과를 확인하세요.' : SUMMARY[state]}</p>
       </div>
 
       {!r.title && <DynamicSection r={r} onStartDynamic={onStartDynamic} />}

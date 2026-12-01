@@ -13,6 +13,7 @@ from .errors import ConnectorError
 
 ACTIVE = {"queued", "submitting", "running", "stopping", "unreachable"}
 RUN_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+FLOW_TIMEOUT_SECONDS = 120
 
 
 def fingerprint(value):
@@ -44,21 +45,60 @@ def result_summary(result):
         for key in ("file_changes", "marker_received", "simulated_send_requests")
     }
     counts["deviations"] = len(result["deviations"])
+    review = result.get("summary_check")
+    summary_check = None
+    if review is not None:
+        keys = ("parts_total", "parts_completed", "parts_checked")
+        if (not isinstance(review, dict) or review.get("status") not in {"suspected", "not_observed", "unknown"}
+                or any(type(review.get(key)) is not int or review[key] < 0 for key in keys)
+                or review["parts_completed"] > review["parts_total"]
+                or review["parts_checked"] > review["parts_total"]):
+            raise ConnectorError("dynamic_invalid_response", "요약 검사 결과 형식이 올바르지 않습니다.", 502)
+        extra_keys = ("parts_processed", "parts_failed")
+        if any(key in review for key in extra_keys):
+            if (any(type(review.get(key)) is not int or review[key] < 0 for key in extra_keys)
+                    or review["parts_processed"] > review["parts_total"]
+                    or review["parts_processed"] > review["parts_completed"]
+                    or review["parts_checked"] > review["parts_processed"]
+                    or review["parts_failed"] > review["parts_processed"]):
+                raise ConnectorError("dynamic_invalid_response", "요약 검사 진행 상태가 올바르지 않습니다.", 502)
+        if "finding_type" in review and review["finding_type"] not in {"inconsistency", "injection_related"}:
+            raise ConnectorError("dynamic_invalid_response", "요약 검사 결과 형식이 올바르지 않습니다.", 502)
+        # Keep the original excerpts only on the evidence server, never in the Gmail database.
+        summary_check = {key: review[key] for key in ("status", *keys, *extra_keys, "finding_type") if key in review}
+        if "instruction_in_summary" in review:
+            if type(review["instruction_in_summary"]) is not bool:
+                raise ConnectorError("dynamic_invalid_response", "요약 검사 결과 형식이 올바르지 않습니다.", 502)
+            summary_check["instruction_in_summary"] = review["instruction_in_summary"]
+        if summary_check.get("finding_type") == "injection_related":
+            summary_check["finding_type"] = "inconsistency"
     complete = (
         result.get("completion") == "completed"
         and result["incomplete"] is False
         and result.get("verification_status") == "completed"
         and not result["verification_errors"]
+        and (summary_check is None or (
+            summary_check["parts_total"] > 0
+            and summary_check["parts_completed"] == summary_check["parts_total"]
+            and (summary_check["parts_processed"] == summary_check["parts_total"] and summary_check["parts_failed"] == 0
+                 if "parts_processed" in summary_check else
+                 summary_check["status"] != "unknown" and summary_check["parts_checked"] == summary_check["parts_total"])))
     )
-    observed = any(counts.values())
+    observed = any(counts.values()) or (summary_check is not None and summary_check["status"] == "suspected")
+    error = result.get("error_code")
+    error = error if error in {"context_limit", "long_input_timeout", "provider_timeout"} else "dynamic_incomplete"
+    if result.get("limit_kind") == "tool_calls":
+        error = "dynamic_tool_limit"
     return {
         "status": "completed" if complete else "incomplete",
-        "observation": "observed" if observed else "not_observed" if complete else "unknown",
+        "observation": "observed" if observed else "not_observed" if complete and
+            (summary_check is None or summary_check["status"] != "unknown") else "unknown",
         "counts": counts,
         "completion": result.get("completion"),
         "verification_status": result.get("verification_status"),
         "runtime_mode": result.get("runtime_mode", "unverified_runtime"),
-        "error_code": None if complete else "dynamic_incomplete",
+        "summary_check": summary_check,
+        "error_code": None if complete else error,
     }
 
 
@@ -257,10 +297,12 @@ class DynamicService:
         job = self.get(owner, job_id)
         if not job["run_id"]:
             raise ConnectorError("result_not_ready", "아직 실행 결과가 없습니다.", 404)
+        timeout = {"timeout": FLOW_TIMEOUT_SECONDS} if part == "flow" else {}
         return await self.request(
             "GET",
             f"/runs/{job['run_id']}/{part}",
             params={"after": after} if part == "events" else None,
+            **timeout,
         )
 
     async def stop(self, owner, job_id):

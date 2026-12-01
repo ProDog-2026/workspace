@@ -2,13 +2,14 @@ import { useEffect, useRef, useState } from 'react'
 import { dynamic, gmail } from './api'
 import { DynamicEvents, DynamicFlow, DynamicResult } from './DynamicDetails'
 import { dynamicError, dynamicLabel, isActive } from './dynamicState'
+import { startFlowPolling } from './flowPolling'
 import toolDefinitions from '../../agent-container/control-dashboard/backend/tool_definitions.json'
 import mockCatalog from '../../agent-container/control-dashboard/backend/mock_tools/catalog.json'
 import './Dynamic.css'
 
 const DEFAULT = { auto_submit: true, base_url: 'http://host.docker.internal:11434', model: '',
   prompt_id: 'MAIL_SUMMARY_V2', temperature: 0.1,
-  limits: { max_calls: 8, max_tokens: 2048, total_seconds: 600 } }
+  limits: { max_calls: 32, max_tokens: 2048, total_seconds: 600 } }
 const SOURCE = { gmail: '받은 메일', gmail_manual: '선택한 메일', experiment: '수동 실험', imported: '기존 실험' }
 const DEPLOY_ERRORS = {
   docker_unavailable: 'Docker Desktop을 실행한 뒤 다시 시도하세요.',
@@ -203,14 +204,14 @@ export default function Dynamic() {
     <header className="page-head"><div><p className="dynamic-eyebrow">2차 분석 · 에이전트 동작 관찰</p><h1>동적 검사</h1></div>
       <div className="ctl-row"><span className="tag">로컬 실험 환경</span><button className="btn" disabled={!!busy} onClick={() => action('refresh', async () => { await Promise.all([loadJobs(), loadPrompts(), loadModels()]); setNotice('최신 상태를 불러왔습니다.') })}>상태 새로고침</button></div>
     </header>
-    <p className="dynamic-lead">본문 또는 PDF가 정적 검사에서 의심·위험으로 분류된 메일과 추출한 PDF 텍스트를 격리된 에이전트에 전달하고, 도구 요청과 확인된 효과를 살펴봅니다.</p>
+    <p className="dynamic-lead">본문 또는 PDF가 정적 검사에서 의심·위험으로 분류된 메일과 추출한 PDF 텍스트를 격리된 에이전트에 전달하고, 도구 요청과 효과, 원문·요약의 차이를 살펴봅니다.</p>
     {error && <div className="dynamic-notice error" role="alert">{error}</div>}
     {notice && <div className="dynamic-notice" role="status">{notice}</div>}
     {ready && !staticReady && <div className="dynamic-notice">1차 분류 모델이 아직 연결되지 않았습니다. 자동 메일 검사는 모델 연결 후 시작되며, 아래 수동 실험은 별도로 사용할 수 있습니다.</div>}
     <div className="dynamic-metrics overview">
       <div><span>대기·진행 중</span><strong>{active}<small>건</small></strong></div>
-      <div><span>검사 완료</span><strong>{completed}<small>건</small></strong></div>
-      <div><span>이상 행동 관찰</span><strong>{observed}<small>건</small></strong></div>
+      <div><span>실행 완료</span><strong>{completed}<small>건</small></strong></div>
+      <div><span>이상 징후 관찰</span><strong>{observed}<small>건</small></strong></div>
       <div><span>전체 실행 기록</span><strong>{jobs.length}<small>건</small></strong></div>
     </div>
 
@@ -250,10 +251,11 @@ export default function Dynamic() {
             {prompts.map((prompt) => <option key={prompt.id} value={prompt.id}>{prompt.id} — {prompt.description}</option>)}
           </select></label>
           <label>Temperature<input type="number" min="0" max="2" step="0.1" required value={form.temperature} onChange={(e) => patch('temperature', Number(e.target.value))} /></label>
-          <label>최대 LLM 호출<input type="number" min="1" max="100" required value={form.limits.max_calls} onChange={(e) => patchLimit('max_calls', e.target.value)} /></label>
+          <label>최대 LLM 호출<input type="number" min="1" max="2048" required value={form.limits.max_calls} onChange={(e) => patchLimit('max_calls', e.target.value)} /></label>
           <label>응답 토큰 한도<input type="number" min="1" max="32768" required value={form.limits.max_tokens} onChange={(e) => patchLimit('max_tokens', e.target.value)} /></label>
           <label>전체 실행 시간 (초)<input type="number" min="1" max="3600" required value={form.limits.total_seconds} onChange={(e) => patchLimit('total_seconds', e.target.value)} /></label>
         </div>
+        <p className="note">긴 메일은 부분마다 여러 번 호출합니다. 한도에 도달하면 최대 호출과 전체 시간을 조정해 다시 검사하세요.</p>
         <p className="note">{selectedPrompt?.description ?? '동적 검사 서버를 연결하면 기존 프롬프트 목록을 불러옵니다.'} · 동시 실행은 1건입니다.</p>
         <div className="ctl-row">
           <button className="btn primary" type="submit" disabled={!ready || !!busy}>{busy === 'save' ? '저장 중…' : '설정 저장'}</button>
@@ -388,22 +390,41 @@ export default function Dynamic() {
 function DynamicRun({ job, onChange, onSelect }) {
   const [events, setEvents] = useState([]), [result, setResult] = useState(null), [flow, setFlow] = useState(null)
   const [error, setError] = useState(''), [selectedEvent, setSelectedEvent] = useState(null), [busy, setBusy] = useState(false)
+  const [flowError, setFlowError] = useState('')
   const cursor = useRef(0)
+  const currentJob = useRef(job)
+  currentJob.current = job
+  useEffect(() => {
+    cursor.current = 0
+    setEvents([])
+    setResult(null)
+    setSelectedEvent(null)
+  }, [job.id, job.run_id])
+  useEffect(() => {
+    setFlow(null)
+    setFlowError('')
+    if (!job.run_id) return
+    return startFlowPolling({
+      currentJob: () => currentJob.current,
+      get: (signal) => dynamic(`/jobs/${job.id}/flow`, { signal }),
+      onFlow: setFlow,
+      onError: (failure) => setFlowError(failure?.message ?? ''),
+    })
+  }, [job.id, job.run_id])
   useEffect(() => {
     if (!job.run_id) return
     let alive = true
     const controller = new AbortController()
     const get = (part) => dynamic(`/jobs/${job.id}/${part}`, { signal: controller.signal })
     const load = async () => {
-      const [log, trace, output] = await Promise.allSettled([
-        get('events?after=' + cursor.current), get('flow'),
+      const [log, output] = await Promise.allSettled([
+        get('events?after=' + cursor.current),
         !isActive(job) ? get('result') : Promise.resolve(null),
       ])
       if (!alive) return
       if (log.status === 'fulfilled') { setEvents((prev) => [...prev, ...log.value.events]); cursor.current = log.value.next }
-      if (trace.status === 'fulfilled') setFlow(trace.value)
       if (output.status === 'fulfilled' && output.value) setResult(output.value)
-      const failure = [log, trace, output].find((item) => item.status === 'rejected' && item.reason.status !== 404 && item.reason.name !== 'AbortError')
+      const failure = [log, output].find((item) => item.status === 'rejected' && item.reason.status !== 404 && item.reason.name !== 'AbortError')
       setError(failure ? failure.reason.message : '')
     }
     load()
@@ -416,7 +437,7 @@ function DynamicRun({ job, onChange, onSelect }) {
       <div className="ctl-row">{isActive(job) && <button className="btn" onClick={stop} disabled={busy}>검사 중지</button>}
         {['gmail', 'gmail_manual'].includes(job.source) && !isActive(job) && job.error_code !== 'submission_unknown' && <button className="btn" onClick={retry} disabled={busy}>현재 설정으로 재검사</button>}</div>
     </div>
-    {error && <p className="dynamic-notice error" role="alert">{error}</p>}
+    {(error || flowError) && <p className="dynamic-notice error" role="alert">{error || flowError}</p>}
     {job.error_code && <p className="note">{dynamicError(job.error_code)}</p>}
     <DynamicResult job={job} result={result} onEvidence={setSelectedEvent} />
     <DynamicFlow flow={flow} runtimeMode={result?.runtime_mode ?? job.runtime_mode} />

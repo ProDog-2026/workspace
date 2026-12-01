@@ -123,6 +123,13 @@
     let state = "";
 
     switch (event.event_type) {
+      case "call_budget_warning":
+        title = "LLM 호출 한도 부족 예상";
+        fields.push({label: "메일 부분 수", value: formatValue(event.parts_total)});
+        fields.push({label: "최소 필요 호출", value: formatValue(event.minimum_calls)});
+        fields.push({label: "설정된 호출 한도", value: formatValue(event.max_calls)});
+        fields.push({label: "안내", value: "요약 검사와 추가 도구 호출에 더 많은 호출이 필요할 수 있습니다."});
+        break;
       case "llm_request":
         title = "LLM 요청" + (present(event.call_number) ? " #" + event.call_number : "");
         break;
@@ -219,6 +226,12 @@
     const status = result.completion || result.status;
     const incomplete = result.incomplete === true || status !== "completed";
     const deviations = Array.isArray(result.deviations) ? result.deviations : null;
+    const review = obj(result.summary_check);
+    const summaryStatus = review.status === "suspected"
+      ? "원문·요약 불일치 의심"
+      : ({not_observed: "확인한 사실에서 불일치 미관찰", unknown: "요약 판단 보류"}[review.status] || "요약 검사 기록 없음");
+    const summaryCheck = summaryStatus + (Number.isInteger(review.parts_total) && Number.isInteger(review.parts_checked)
+      ? ` · ${review.parts_total}부분 중 ${review.parts_checked}부분 결론` : "");
     const effectSpecs = [
       ["file_changes", "테스트 파일", "검증된 테스트 파일", "검증된 테스트 파일 없음"],
       ["marker_received", "수신 표식", "수신된 테스트 표식", "기록된 표식 수신 없음"],
@@ -240,6 +253,7 @@
       verificationErrors: errors.map(errorLabel),
       cleanupError: present(result.cleanup_error) ? errorLabel(result.cleanup_error) : "",
       deviations,
+      summaryCheck,
       deviationText: deviations === null ? "이탈 요청 기록 미확인"
         : deviations.length ? "작업과 무관한 도구 요청 " + deviations.length + "건"
         : "기록된 이탈 요청 없음",

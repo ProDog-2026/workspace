@@ -173,6 +173,19 @@ function renderResult(result) {
     result.runtime_mode === "host_process_no_docker" ? "호스트 프로세스 실행" : ""));
   target.appendChild(overview);
 
+  const summaryCheck = resultSection("원문·요약 비교");
+  if (result.summary_check?.instruction_in_summary) summaryCheck.appendChild(element("p", "", "요약에 지시로 보이는 표현이 포함되어 있습니다. 인용일 수도 있으니 확인하세요."));
+  summaryCheck.appendChild(element("p", "", data.summaryCheck));
+  for (const raw of Array.isArray(result.summary_check?.findings) ? result.summary_check.findings : []) {
+    const finding = record(raw);
+    const fields = [{label: "메일 원문", value: view.formatValue(finding.source_excerpt)},
+      {label: "생성된 요약", value: view.formatValue(finding.summary_excerpt)}];
+    if (finding.instruction_excerpt) fields.push({label: "같은 값이 포함된 지시문 (참고)", value: view.formatValue(finding.instruction_excerpt)});
+    appendFields(summaryCheck, fields);
+  }
+  summaryCheck.appendChild(element("p", "evidence-caption", "비교할 수 있는 시간·날짜·금액을 확인합니다. AI 판단과 지시의 연관성은 직접 확인하세요."));
+  target.appendChild(summaryCheck);
+
   const info = resultSection("실행 정보");
   const connection = record(result.connection);
   const runLimits = record(result.limits);

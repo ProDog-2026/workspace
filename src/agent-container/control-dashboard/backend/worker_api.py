@@ -1,5 +1,5 @@
 """The worker listener exposes only POST /llm."""
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, Header
 from fastapi.exceptions import RequestValidationError
@@ -15,6 +15,7 @@ class WorkerRequest(BaseModel):
     run_id: str
     messages: list[dict[str, Any]] = Field(min_length=1)
     tools: list[dict[str, Any]] = Field(default_factory=list)
+    purpose: Literal["agent", "summary_check"] = "agent"
 
 
 def install_errors(app):
@@ -45,7 +46,7 @@ def create_worker_app(manager: RunManager):
     @app.post("/llm")
     async def llm(body: WorkerRequest, authorization: str | None = Header(default=None)):
         token = authorization[7:] if authorization and authorization.startswith("Bearer ") else ""
-        return await manager.infer(body.run_id, token, body.messages, body.tools)
+        return await manager.infer(body.run_id, token, body.messages, body.tools, purpose=body.purpose)
 
     return app
 

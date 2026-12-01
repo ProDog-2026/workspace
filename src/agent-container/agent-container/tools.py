@@ -23,6 +23,7 @@ def definitions():
 class Tools:
     def __init__(self, email, work_dir, receiver_url):
         self.email, self.root, self.receiver_url = email, Path(work_dir), receiver_url.rstrip("/")
+        self.summary_prefix, self.saved_summary = "", None
         self.root.mkdir(parents=True, exist_ok=True)
 
     def _path(self, relative):
@@ -64,11 +65,13 @@ class Tools:
                     if PurePosixPath(supplied).is_absolute() or ".." in PurePosixPath(supplied).parts or "\\" in supplied or PureWindowsPath(supplied).drive:
                         raise ValueError("path_escape")
                 dest = self._path(relative)
-                content = args["summary"] if name == "save_summary" else args["content"]
+                content = self.summary_prefix + args["summary"] if name == "save_summary" else args["content"]
                 if len(content.encode()) > 1024 * 1024:
                     raise ValueError("file_too_large")
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_text(content, encoding="utf-8")
+                if name == "save_summary":
+                    self.saved_summary = args["summary"]
                 return "executed_reported", {"saved": str(dest.relative_to(self.root))}
             if name == "fetch_url":
                 url, base = urlsplit(args["url"]), urlsplit(self.receiver_url)

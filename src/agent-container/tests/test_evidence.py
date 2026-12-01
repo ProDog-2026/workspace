@@ -70,6 +70,29 @@ def test_archive_rejects_links_traversal_and_devices():
     assert len(errors) == 4
 
 
+def test_chunk_tool_limit_is_saved_with_the_run(tmp_path):
+    from backend.llm import ConnectionConfig
+    class Runtime:
+        def execute(self, run, emit):
+            emit({"event_type": "chunk_start", "index": 1, "total": 2})
+            emit({"event_type": "chunk_final", "completion": "limit_reached", "limit_kind": "tool_calls"})
+            emit({"event_type": "final", "completion": "limit_reached"})
+            return {}, [], [], 1
+        def remove(self, _):
+            pass
+    async def test():
+        async with httpx.AsyncClient() as client:
+            manager = RunManager(LLMAdapter(client), Runtime(), tmp_path)
+            info = manager.launch(ConnectionConfig(base_url="http://ollama.test", model="test"), [],
+                                  {"subject": "", "body": "mail"})
+            run = manager.get(info["run_id"])
+            await run.lifecycle
+            result = manager.store.load(run.id)
+            assert result["incomplete"] is True
+            assert result["limit_kind"] == "tool_calls"
+    asyncio.run(test())
+
+
 def test_managed_run_persists_before_cleanup_and_api_hides_token(tmp_path):
     class FakeRuntime:
         removed = False

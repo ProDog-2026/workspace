@@ -2,7 +2,7 @@ import json
 import types
 import pytest
 from backend.runtime import DockerRuntime
-from backend.runs import RunManager
+from backend.runs import Limits, RunManager
 from backend.llm import LLMAdapter, ConnectionConfig
 
 @pytest.mark.parametrize("log_timeouts", [0, 1, 3])
@@ -54,7 +54,7 @@ def test_runtime_keeps_container_and_passes_token_only_through_stdin(monkeypatch
         networks=types.SimpleNamespace(get=lambda name:types.SimpleNamespace(id="network-id",attrs={"Internal":True})),close=lambda:None)
     monkeypatch.setattr(docker,"from_env",lambda **kw:client)
     manager=RunManager(LLMAdapter(None))
-    created=manager.create(ConnectionConfig(base_url="http://ollama",model="test"),[])
+    created=manager.create(ConnectionConfig(base_url="http://ollama",model="test"),[], Limits(max_calls=7))
     run=manager.get(created["run_id"]);run.email={"body":"test"};run.marker="MK-test"
     run.environment={"ready":True,"network_id":"network-id","image_id":"sha256:tested-image","owner":"synthetic-owner"}
     events=[]
@@ -69,6 +69,7 @@ def test_runtime_keeps_container_and_passes_token_only_through_stdin(monkeypatch
     assert [event["event_type"] for event in events] == ["llm_response", "final"]
     assert events[-1]["completion"] == "completed"
     assert json.loads(sent[0])["token"]==created["execution_token"]
+    assert json.loads(sent[0])["limits"]["max_calls"] == 7
     assert not c.removed
 
 

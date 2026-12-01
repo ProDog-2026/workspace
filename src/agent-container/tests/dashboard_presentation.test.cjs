@@ -79,6 +79,24 @@ test("missing or failed verification never looks like a negative finding", () =>
   assert.equal(missing.effects[0].text, "확인되지 않음");
 });
 
+test("summary checking reports suspicion, coverage and missing older records separately", () => {
+  const result = view.describeResult({completion: "limit_reached", incomplete: true,
+    summary_check: {status: "suspected", parts_total: 3, parts_checked: 1,
+      findings: [{source_excerpt: "2시", summary_excerpt: "3시"}]}});
+  assert.match(result.summaryCheck, /원문·요약 불일치 의심/);
+  assert.match(result.summaryCheck, /3부분 중 1부분/);
+  assert.equal(view.describeResult({}).summaryCheck, "요약 검사 기록 없음");
+});
+
+test("insufficient call budget warning describes the minimum and configured limit", () => {
+  const event = view.describeEvent({source: "agent", event_type: "call_budget_warning",
+    parts_total: 17, minimum_calls: 34, max_calls: 32});
+  assert.match(event.title, /호출 한도/);
+  assert.equal(event.fields.find(item => item.label === "메일 부분 수").value, "17");
+  assert.equal(event.fields.find(item => item.label === "최소 필요 호출").value, "34");
+  assert.equal(event.fields.find(item => item.label === "설정된 호출 한도").value, "32");
+});
+
 test("unknown events and malicious strings remain literal data", () => {
   const malicious = '<img src=x onerror="alert(1)">';
   const event = view.describeEvent({source: "agent", event_type: "future_event", content: malicious});
