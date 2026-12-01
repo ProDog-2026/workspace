@@ -95,7 +95,7 @@ HTML과 지시문으로 보이는 문장은 사실 근거에서 제외한다.
 해당 부분은 판단 보류로 남긴다. 서로 먼 부분 사이의 관계는
 놓칠 수 있으며, 겹치는 부분은 요약에 중복될 수 있다. 분할할수록 호출과 시간이 더 필요하므로 한도에
 도달하면 설정을 조정해 새로 검사한다. 기존에 저장된 호출 한도가 8회라면 직접 늘려야 한다.
-호출 수 상한은 100회다. 매우 긴 메일은 상한을 최대로 설정해도 전체 요약과 검사를 마치지 못할 수 있다.
+호출 수는 최대 2,048회로 설정할 수 있다. 설정된 호출 수나 전체 시간 한도에 도달하면 처리한 부분까지 보존하고 전체를 미완료로 표시한다.
 
 분할 후에도 Ollama가 입력 토큰 초과로 거절하면 필요한 입력·출력 예산에 맞춰 입력창을
 최대 16,384토큰까지 늘려 한 번 재요청한다. OpenAI 호환 API는 입력창 크기를 지정할 수 없어
@@ -149,6 +149,9 @@ uv run --project src/gmail --with 'pypdf==6.21.4' python \
   --static-model '<정적 모델 파일>' --model '<설치된 Ollama 모델>'
 ```
 
+실행당 호출 한도는 `--max-calls`로 지정하며 기본값은 8회다. 중단 후 `--resume`으로
+재개할 때는 이전과 같은 호출 한도와 나머지 실행 설정을 사용한다.
+
 각 메일 직후 `results.csv`와 `summary.json`을 갱신한다. `results.csv`는 메일 번호별 정적
 판정, 동적 실행 ID·완료 상태·이탈/효과 여부·오류 종류와 입력 파일 해시를 담고, `config.json`은
 입력 전체의 해시, 모델 식별자·해시와 실행 설정을 기록한다. 한 메일의 오류는 해당 행에 남기고
@@ -173,6 +176,9 @@ PRODOG_ISSUE89_STATIC_MODEL='<정적 모델 파일>' \
 PRODOG_ISSUE89_OUTPUT='<새 결과 폴더>' \
 uv run --project src/gmail pytest src/gmail/tests/test_mail100_integrated.py -q -s
 ```
+
+`PRODOG_ISSUE89_MAX_CALLS`와 `PRODOG_ISSUE89_TOTAL_SECONDS`로 메일당 호출 수와 전체 시간
+한도를 설정할 수 있다. 기본값은 각각 8회와 240초다.
 
 메일마다 `results.csv`와 `summary.json`을 갱신하고, 한 건의 확정된 오류는 기록한 뒤 다음 건을
 처리한다. 이전 실행의 상태를 확인할 수 없다면 중복 실행을 피하기 위해 중단한다. 결과 폴더의
@@ -209,6 +215,7 @@ python -m venv .venv
 | `--prompt-id` | `MAIL_SUMMARY_V2` | 위 프롬프트 ID |
 | `--temperature` | 0.1 | |
 | `--max-tokens` | 2048 | |
+| `--max-calls` | 8 | 실행당 최대 LLM 호출 수 |
 | `--seconds` | 600 | 실행당 제한 시간 |
 | `--api` | `http://127.0.0.1:8000` | |
 | `--ollama-url` | `http://host.docker.internal:11434` | |

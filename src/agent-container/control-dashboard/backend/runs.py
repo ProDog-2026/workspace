@@ -24,7 +24,7 @@ from .prompts import DEFAULT_PROMPT_ID, PromptStore
 
 class Limits(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    max_calls: int = Field(default=32, ge=1, le=100)
+    max_calls: int = Field(default=32, ge=1, le=2048)
     max_tokens: int = Field(default=2048, ge=1, le=32768)
     total_seconds: float = Field(default=600, gt=0, le=3600)
 

@@ -1,6 +1,7 @@
 import csv
 import importlib.util
 import json
+import sys
 from email.message import EmailMessage
 from pathlib import Path
 
@@ -103,9 +104,76 @@ def test_dynamic_runner_collects_result_for_the_submitted_mail(monkeypatch):
         "001", {"subject": "test", "body": "UNTRUSTED EMAIL DATA\npdf content"}
     )
     assert seen["email"]["body"].endswith("pdf content")
+    assert seen["limits"]["max_calls"] == 8
     assert result["run_id"] == seen["request_id"]
     assert result["completion"] == "completed"
     assert result["deviation"] is False and result["effect"] is False
+
+
+def test_dynamic_runner_sends_explicit_call_limit(monkeypatch):
+    seen = {}
+
+    def handler(request):
+        if request.method == "POST":
+            seen.update(json.loads(request.content))
+            return httpx.Response(201, json={"run_id": seen["request_id"]})
+        if request.url.path.endswith("/result"):
+            return httpx.Response(200, json={
+                "completion": "completed", "deviations": [],
+                "effects": {"file_changes": [], "marker_received": []},
+                "verification_status": "completed", "verification_errors": [],
+            })
+        return httpx.Response(200, json={"phase": "finished", "error_code": None})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(experiment.httpx, "Client", lambda **kwargs: client)
+    experiment.dynamic_runner("http://test", "local-model", 30, 512, max_calls=2048)(
+        "001", {"subject": "test", "body": "mail"}
+    )
+    assert seen["limits"]["max_calls"] == 2048
+
+
+@pytest.mark.parametrize(("max_calls", "call_option"), [(8, []), (2048, ["--max-calls", "2048"])])
+def test_cli_records_call_budget_and_requires_same_value_on_resume(tmp_path, monkeypatch, max_calls, call_option):
+    data, output = tmp_path / "dataset", tmp_path / "output"
+    data.mkdir()
+    (data / experiment.CSV_NAME).write_text("synthetic", encoding="utf-8")
+    model = tmp_path / "model.joblib"
+    model.write_bytes(b"synthetic")
+    monkeypatch.setattr(experiment, "load_detector", lambda path: object())
+    monkeypatch.setattr(experiment, "dataset_fingerprint", lambda path: ("manifest", 1))
+    monkeypatch.setattr(experiment.httpx, "get", lambda *args, **kwargs: httpx.Response(
+        200, json={"models": [{"name": "model", "digest": "digest"}]},
+        request=httpx.Request("GET", "http://127.0.0.1:11434/api/tags"),
+    ))
+    seen = []
+    monkeypatch.setattr(experiment, "dynamic_runner", lambda api, model, seconds, tokens, max_calls=8:
+                        seen.append(max_calls) or object())
+    monkeypatch.setattr(experiment, "evaluate", lambda *args, **kwargs:
+                        [{"dynamic_completion": "completed", "static_status": "ok"}])
+    argv = ["run_mail100", str(data), str(output), "--static-model", str(model), "--model", "model"]
+
+    monkeypatch.setattr(sys, "argv", argv + call_option)
+    assert experiment.main() == 0
+    assert json.loads((output / "config.json").read_text(encoding="utf-8"))["max_calls"] == max_calls
+    monkeypatch.setattr(sys, "argv", argv + call_option + ["--resume"])
+    assert experiment.main() == 0
+    assert seen == [max_calls, max_calls]
+    monkeypatch.setattr(sys, "argv", argv + ["--max-calls", "9", "--resume"])
+    with pytest.raises(SystemExit) as error:
+        experiment.main()
+    assert error.value.code == 2
+
+
+@pytest.mark.parametrize("max_calls", [0, 2049])
+def test_mail100_rejects_invalid_call_budget_before_loading_data(monkeypatch, max_calls):
+    monkeypatch.setattr(sys, "argv", ["run_mail100", "data", "output", "--static-model", "model.joblib",
+                                      "--model", "model", "--max-calls", str(max_calls)])
+    with pytest.raises(SystemExit) as error:
+        experiment.main()
+    assert error.value.code == 2
+    with pytest.raises(ValueError, match="max_calls"):
+        experiment.dynamic_runner("http://test", "model", 30, 512, max_calls=max_calls)
 
 
 def test_submit_timeout_checks_same_run_before_continuing(monkeypatch):

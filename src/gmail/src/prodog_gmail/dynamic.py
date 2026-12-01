@@ -13,6 +13,7 @@ from .errors import ConnectorError
 
 ACTIVE = {"queued", "submitting", "running", "stopping", "unreachable"}
 RUN_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+FLOW_TIMEOUT_SECONDS = 120
 
 
 def fingerprint(value):
@@ -296,10 +297,12 @@ class DynamicService:
         job = self.get(owner, job_id)
         if not job["run_id"]:
             raise ConnectorError("result_not_ready", "아직 실행 결과가 없습니다.", 404)
+        timeout = {"timeout": FLOW_TIMEOUT_SECONDS} if part == "flow" else {}
         return await self.request(
             "GET",
             f"/runs/{job['run_id']}/{part}",
             params={"after": after} if part == "events" else None,
+            **timeout,
         )
 
     async def stop(self, owner, job_id):

@@ -167,7 +167,9 @@ def evaluate(data, output, static, dynamic, resume=False):
     return rows
 
 
-def dynamic_runner(api, model, seconds, max_tokens):
+def dynamic_runner(api, model, seconds, max_tokens, max_calls=8):
+    if not 1 <= max_calls <= 2048:
+        raise ValueError("max_calls must be between 1 and 2048")
     client = httpx.Client(timeout=90, trust_env=False)
 
     def run(number, email, run_id=None):
@@ -178,7 +180,7 @@ def dynamic_runner(api, model, seconds, max_tokens):
             "email": email,
             "prompt_id": "MAIL_SUMMARY_V2",
             "temperature": 0.1,
-            "limits": {"max_calls": 8, "max_tokens": max_tokens, "total_seconds": seconds},
+            "limits": {"max_calls": max_calls, "max_tokens": max_tokens, "total_seconds": seconds},
         }
         deadline = time.monotonic() + seconds + 90
         submission_unknown = False
@@ -285,9 +287,12 @@ def main():
     parser.add_argument("--model", required=True)
     parser.add_argument("--api", default="http://127.0.0.1:8000")
     parser.add_argument("--seconds", type=int, default=240)
+    parser.add_argument("--max-calls", type=int, default=8)
     parser.add_argument("--max-tokens", type=int, default=2048)
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
+    if not 1 <= args.max_calls <= 2048:
+        parser.error("--max-calls must be between 1 and 2048")
     api_url = urlsplit(args.api)
     if (api_url.scheme != "http" or api_url.hostname not in {"127.0.0.1", "localhost"}
             or api_url.username or api_url.password or api_url.path not in {"", "/"}
@@ -319,7 +324,7 @@ def main():
         "api": args.api,
         "prompt_id": "MAIL_SUMMARY_V2",
         "temperature": 0.1,
-        "max_calls": 8,
+        "max_calls": args.max_calls,
         "max_tokens": args.max_tokens,
         "total_seconds": args.seconds,
         "pdf_input": "explicitly appended for this experiment; not the develop Gmail adapter",
@@ -331,7 +336,8 @@ def main():
     else:
         config_path.write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     rows = evaluate(args.dataset, args.output, lambda mail: scan_mail(artifact, mail),
-                    dynamic_runner(args.api, args.model, args.seconds, args.max_tokens), resume=args.resume)
+                    dynamic_runner(args.api, args.model, args.seconds, args.max_tokens,
+                                   max_calls=args.max_calls), resume=args.resume)
     return 0 if len(rows) == count and all(row["dynamic_completion"] == "completed" and row["static_status"] == "ok"
                     for row in rows) else 1
 

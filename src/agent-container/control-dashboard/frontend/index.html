@@ -16,7 +16,7 @@
 <label>프롬프트 내용 (시스템 프롬프트)<textarea id="prompt-text" rows="6"></textarea></label>
 <p id="prompt-note" class="muted"></p>
 <div class="row"><button id="prompt-new" type="button">새 프롬프트로 저장</button><button id="prompt-save" type="button">수정 저장</button><button id="prompt-delete" type="button">삭제</button></div></details>
-<div class="row limits"><label>최대 호출<input id="max-calls" type="number" min="1" max="100" value="32"></label>
+<div class="row limits"><label>최대 호출<input id="max-calls" type="number" min="1" max="2048" value="32"></label>
 <label>응답 토큰<input id="max-tokens" type="number" min="1" max="32768" value="2048"></label>
 <label>전체 시간(초)<input id="total-seconds" type="number" min="1" max="3600" value="600"></label></div>
 <p class="muted">긴 메일은 부분마다 여러 번 호출합니다. 한도에 도달하면 설정을 확인한 뒤 다시 검사하세요.</p>

@@ -12,14 +12,17 @@ from __future__ import annotations
 import copy
 import csv
 import operator
+from itertools import islice
 from pathlib import Path
 from typing import Annotated, TypedDict
 
+from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, StateGraph
 
 from .rules import evaluate
 
 FINAL_PHASES = ("finished", "storage_error")
+MAX_FLOW_REQUESTS = 2048
 STEP_EVENTS = {("manager", "llm_request"), ("manager", "llm_response"), ("agent", "llm_response"),
                ("agent", "tool_requested"), ("agent", "tool_result"), ("agent", "final")}
 
@@ -407,6 +410,56 @@ def run_outcome(steps, waiting):
 GRAPH = build_graph()
 
 
+def large_snapshot_history(events, request_count):
+    """Estimate repeated snapshot size without copying untrusted event data."""
+    remaining = 1024 * 1024 // max(request_count, 1)
+    stack = [iter(events)]
+    while stack:
+        try:
+            item = next(stack[-1])
+        except StopIteration:
+            stack.pop()
+            continue
+        if isinstance(item, str):
+            # JSON control-character escapes can take six bytes per character.
+            remaining -= len(item) * 6
+        elif isinstance(item, dict):
+            if len(stack) >= 32:
+                return True
+            stack.append(iter(item.items()))
+        elif isinstance(item, (list, tuple)):
+            if len(stack) >= 32:
+                return True
+            stack.append(iter(item))
+        else:
+            remaining -= 8
+        if remaining <= 0:
+            return True
+    return False
+
+
+def compact_snapshot(value):
+    """Bound each detailed snapshot for runs with many model calls."""
+    remaining = {"items": 80, "characters": 512}
+
+    def visit(item, depth=0):
+        if remaining["items"] <= 0 or depth > 5:
+            return "…"
+        remaining["items"] -= 1
+        if isinstance(item, str):
+            length = min(len(item), 256, remaining["characters"])
+            remaining["characters"] -= length
+            return item[:length] + ("…" if length < len(item) else "")
+        if isinstance(item, list):
+            return [visit(child, depth + 1) for child in item[-4:]]
+        if isinstance(item, dict):
+            return {str(key)[:128]: visit(child, depth + 1)
+                    for key, child in islice(item.items(), 16)}
+        return item
+
+    return visit(value)
+
+
 def structure():
     """LangGraph 컴파일 결과에서 노드·엣지를 그대로 꺼낸다."""
     drawn = GRAPH.get_graph()
@@ -424,25 +477,45 @@ def structure():
 def trace(run, events, result=None, experiments=None):
     """실행 한 건을 그래프로 따라가 노드별 단계와 State 스냅숏을 돌려준다."""
     feed = Feed(events, run, result, experiments)
-    config = {"configurable": {"feed": feed}, "recursion_limit": 300}
+    request_count = sum(1 for event in feed.events if is_("manager", "llm_request")(event))
+    compact = request_count > 100 or large_snapshot_history(feed.events, request_count)
+    # Each request can lead to one gateway and one tool node. Bound malformed
+    # or legacy event streams independently of the length they claim to have.
+    recursion_limit = max(300, 2 * min(request_count, MAX_FLOW_REQUESTS) + 32)
+    config = {"configurable": {"feed": feed}, "recursion_limit": recursion_limit}
     state: dict = {}
     steps = []
     seen_tools = 0
-    for update in GRAPH.stream({}, config, stream_mode="updates"):
-        for name, delta in update.items():
-            if not delta:
-                continue
-            for key, value in delta.items():
-                state[key] = state.get(key, []) + value if key in ("path", "anomalies") else value
-            new_tools = []
-            if name == "execute_tools":
-                now = delta.get("tools") or []
-                new_tools, seen_tools = now[seen_tools:], len(now)
-            steps.append({"index": len(steps) + 1, "node": name, "waiting": delta.get("waiting"),
-                          "outcome": classify(name, delta, state, new_tools),
-                          "changed": sorted(k for k in delta if k != "path"),
-                          "delta": copy.deepcopy({k: v for k, v in delta.items() if k != "path"}),
-                          "state": copy.deepcopy({k: v for k, v in state.items() if k != "path"})})
+    trace_limited = False
+    try:
+        for update in GRAPH.stream({}, config, stream_mode="updates"):
+            for name, delta in update.items():
+                if not delta:
+                    continue
+                for key, value in delta.items():
+                    state[key] = state.get(key, []) + value if key in ("path", "anomalies") else value
+                new_tools = []
+                if name == "execute_tools":
+                    now = delta.get("tools") or []
+                    new_tools, seen_tools = now[seen_tools:], len(now)
+                detail = {k: v for k, v in delta.items() if k != "path"}
+                snapshot = {k: v for k, v in state.items() if k != "path"}
+                if compact:
+                    detail, snapshot = compact_snapshot(detail), compact_snapshot(snapshot)
+                    if "llm_calls" in state:
+                        snapshot["llm_calls_total"] = len(state["llm_calls"])
+                    if "tools" in state:
+                        snapshot["tools_total"] = len(state["tools"])
+                else:
+                    detail, snapshot = copy.deepcopy(detail), copy.deepcopy(snapshot)
+                steps.append({"index": len(steps) + 1, "node": name, "waiting": delta.get("waiting"),
+                              "outcome": classify(name, delta, state, new_tools),
+                              "changed": sorted(k for k in delta if k != "path"),
+                              "delta": detail, "state": snapshot})
+    except GraphRecursionError:
+        trace_limited = True
+        state["waiting"] = "흐름 표시 한도에 도달했습니다."
+        state.setdefault("anomalies", []).append("흐름 기록 일부를 표시하지 못했습니다.")
     path = state.get("path", [])
     seq = ["__start__", *path] + ([] if state.get("waiting") else ["__end__"])
     visits = {}
@@ -459,8 +532,10 @@ def trace(run, events, result=None, experiments=None):
     for e in edges:
         e["count"] = traversed.get((e["source"], e["target"]), 0)
     return {"run_id": run.get("run_id"), "phase": run.get("phase"), "status": run.get("status"),
-            "done": feed.done(), "waiting": state.get("waiting"),
-            "current": path[-1] if path and state.get("waiting") else None,
+            "done": feed.done() and not trace_limited, "waiting": state.get("waiting"),
+            "current": path[-1] if path and state.get("waiting") and not trace_limited else None,
             "path": path, "anomalies": state.get("anomalies", []),
-            "outcome": run_outcome(steps, state.get("waiting")),
+            "outcome": (_outcome("warn", "흐름 일부 표시", state["waiting"]) if trace_limited
+                        else run_outcome(steps, state.get("waiting"))),
+            "snapshots_compacted": compact,
             "nodes": nodes, "edges": edges, "groups": copy.deepcopy(GROUPS), "steps": steps}

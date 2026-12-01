@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from prodog_gmail.app import create_app
 from prodog_gmail.config import Settings
+from prodog_gmail.dynamic_models import DynamicLimits
 from prodog_gmail.mail import MAX_RAW_BYTES
 
 CSV_NAME = "한국어_이메일_100개_공격정리.csv"
@@ -37,6 +38,14 @@ FIELDS = (
     "linked_in_mail_list",
     "error_code",
 )
+
+
+def experiment_limits():
+    return DynamicLimits(
+        max_calls=int(os.getenv("PRODOG_ISSUE89_MAX_CALLS", "8")),
+        max_tokens=2048,
+        total_seconds=int(os.getenv("PRODOG_ISSUE89_TOTAL_SECONDS", "240")),
+    ).model_dump()
 
 
 def attachment_counts(mail):
@@ -137,7 +146,7 @@ def test_gmail_handoff_for_synthetic_mail_dataset(monkeypatch):
         "base_url": "http://host.docker.internal:11434",
         "prompt_id": "MAIL_SUMMARY_V2",
         "temperature": 0.1,
-        "limits": {"max_calls": 8, "max_tokens": 2048, "total_seconds": 240},
+        "limits": experiment_limits(),
     }
     config = {
         "source": "Gmail demo inbox -> static detector -> Gmail dynamic queue -> local agent",
@@ -198,7 +207,7 @@ def test_gmail_handoff_for_synthetic_mail_dataset(monkeypatch):
                 job_id = response.json()["job"]["id"]
                 row.update(job_id=job_id, dynamic_status="queued")
                 write_checkpoint(output, rows + [row])
-                deadline = time.monotonic() + 330
+                deadline = time.monotonic() + options["limits"]["total_seconds"] + 90
                 while time.monotonic() < deadline:
                     response = client.get(f"/api/dynamic/jobs/{job_id}")
                     assert response.status_code == 200, f"job_http_{response.status_code}"

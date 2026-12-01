@@ -123,6 +123,7 @@ export function DynamicFlow({ flow, runtimeMode }) {
   return <section className="panel dynamic-flow">
     <div className="panel-head"><h2>데이터 흐름 <span className="tag">LangGraph</span></h2><span className="note">{flow.outcome?.label} · {flow.steps.length}단계</span></div>
     <div className="panel-body">
+      {flow.snapshots_compacted && <p className="dynamic-notice">긴 실행의 단계별 상세는 축약됩니다. 전체 내용은 이벤트 로그와 원본 결과에서 확인하세요.</p>}
       {flow.anomalies?.length > 0 && <p className="dynamic-notice">{flow.anomalies.join(' · ')}</p>}
       <div className="dynamic-flow-key"><span><i className="dynamic-key-boundary" aria-hidden="true" /> {areaTitle}</span><span><i className="dynamic-key-outside" aria-hidden="true" /> 제어 서버 · 외부 LLM</span><span><i className="dynamic-key-visited" aria-hidden="true" /> 통과한 흐름</span></div>
       <p className="dynamic-flow-help">{runtimeMode === 'host_process_no_docker' ? '이 기록은 Docker 없이 호스트에서 실행되었습니다. LLM 요청은 제어 서버를 거쳐 Ollama로 전달됩니다.' : 'LLM 요청은 제어 서버를 거쳐 Ollama로 전달됩니다. 경계는 실행 구조를 나타내며, 네트워크 격리 검증 결과는 별도입니다.'}</p>

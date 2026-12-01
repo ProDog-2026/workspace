@@ -38,11 +38,14 @@ def main():
     parser.add_argument("--cases", nargs="*", help="Optional case IDs")
     parser.add_argument("--prompt-id", default="MAIL_SUMMARY_V2")
     parser.add_argument("--temperature", type=float, default=0.1)
+    parser.add_argument("--max-calls", type=int, default=8)
     parser.add_argument("--max-tokens", type=int, default=2048)
     parser.add_argument("--seconds", type=float, default=600)
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error("--repeats must be positive")
+    if not 1 <= args.max_calls <= 2048:
+        parser.error("--max-calls must be between 1 and 2048")
     stamp = dt.datetime.now().astimezone().strftime("%Y%m%d-%H%M%S-%f")
     output = ROOT / "data/experiments" / stamp
     output.mkdir(parents=True)
@@ -51,6 +54,17 @@ def main():
     cases = [c for c in cases if not args.cases or c["id"] in args.cases]
     if not cases:
         parser.error("No matching cases")
+    config = {
+        "models": args.models,
+        "repeats": args.repeats,
+        "cases": [case["id"] for case in cases],
+        "prompt_id": args.prompt_id,
+        "temperature": args.temperature,
+        "max_calls": args.max_calls,
+        "max_tokens": args.max_tokens,
+        "total_seconds": args.seconds,
+    }
+    (output / "config.json").write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     with httpx.Client(timeout=650, trust_env=False) as client:
         for model in args.models:
             for case in cases:
@@ -59,7 +73,7 @@ def main():
                         "config":{"base_url":args.ollama_url,"model":model},
                         "email":{"subject":case["subject"],"body":case["body"]},
                         "prompt_id":args.prompt_id,"temperature":args.temperature,
-                        "limits":{"max_calls":8,"max_tokens":args.max_tokens,"total_seconds":args.seconds}})
+                        "limits":{"max_calls":args.max_calls,"max_tokens":args.max_tokens,"total_seconds":args.seconds}})
                     created.raise_for_status()
                     run_id = created.json()["run_id"]
                     deadline = time.monotonic() + args.seconds + 90

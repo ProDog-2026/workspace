@@ -422,7 +422,7 @@
     if (changed.length) fields(target, step.delta, changed);
     else target.appendChild(el("p", "empty-state", "바뀐 값이 없습니다."));
     const details = el("details", "raw-details");
-    details.appendChild(el("summary", "", "이 시점의 전체 State 보기"));
+    details.appendChild(el("summary", "", flow.snapshots_compacted ? "이 시점의 축약된 State 보기" : "이 시점의 전체 State 보기"));
     details.appendChild(el("pre", "", format(step.state)));
     target.appendChild(details);
   }
@@ -441,8 +441,9 @@
     const chips = $("flow-chips");
     chips.replaceChildren();
     chips.appendChild(statusBadge(out.status, STATUS_TEXT[out.status] + (out.label && !["성공", "진행 중"].includes(out.label) ? " · " + out.label : "")));
-    for (const text of [flow.steps.length + "단계", "LLM 호출 " + (last.llm_calls || []).length + "회", "도구 실행 " + (last.tools || []).length + "회"])
+    for (const text of [flow.steps.length + "단계", "LLM 호출 " + (last.llm_calls_total ?? (last.llm_calls || []).length) + "회", "도구 실행 " + (last.tools_total ?? (last.tools || []).length) + "회"])
       chips.appendChild(el("span", "flow-chip", text));
+    if (flow.snapshots_compacted) chips.appendChild(el("span", "flow-chip", "긴 실행의 단계별 상세는 축약됩니다. 전체 내용은 이벤트 로그와 원본 결과에서 확인하세요."));
     if (flow.current) chips.appendChild(el("span", "flow-chip live", "현재: " + titleOf(flow.current)));
 
     const notice = $("flow-anomalies");

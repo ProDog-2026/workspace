@@ -27,6 +27,13 @@ def scenario(test):
     asyncio.run(test())
 
 
+def test_call_limits_accept_large_bounded_budget():
+    assert Limits().max_calls == 32
+    assert Limits(max_calls=2048).max_calls == 2048
+    with pytest.raises(ValueError):
+        Limits(max_calls=2049)
+
+
 def test_normal_and_limit():
     async def test():
         seen = []

@@ -146,6 +146,22 @@ def mail_id(client):
     return client.get("/api/mails").json()["messages"][0]["id"]
 
 
+def test_large_call_limit_is_saved_and_sent_to_agent(setup):
+    client, service, _ = setup
+    options = {**OPTIONS, "limits": {**OPTIONS["limits"], "max_calls": 2048}}
+    saved = change(client, "/api/dynamic/settings", options, "PUT")
+    assert saved.status_code == 200
+    assert saved.json()["settings"]["limits"]["max_calls"] == 2048
+
+    response = change(client, "/api/dynamic/experiments", {"subject": "test", "body": "body"})
+    assert response.status_code == 202
+    wait_job(client, response.json()["job"]["id"])
+    assert service.submitted[-1]["limits"]["max_calls"] == 2048
+
+    options["limits"]["max_calls"] = 2049
+    assert change(client, "/api/dynamic/settings", options, "PUT").status_code == 422
+
+
 def test_experiment_pdf_is_extracted_and_submitted_without_storing_raw_input(setup):
     client, service, config = setup
     pdf = base64.b64encode(pdf_bytes("Synthetic attachment text")).decode()
@@ -628,7 +644,9 @@ def test_summary_suspicion_is_kept_without_storing_the_email_excerpt(setup):
     client, service, config = setup
     service.result.update(incomplete=True, completion="limit_reached", summary_check={
         "status": "suspected", "parts_total": 2, "parts_completed": 1, "parts_checked": 1,
-        "findings": [{"index": 1, "source_excerpt": "PRIVATE_EMAIL_EXCERPT", "summary_excerpt": "3시"}],
+        "findings": [
+            {"index": 1, "source_excerpt": "PRIVATE_EMAIL_EXCERPT", "summary_excerpt": "3시"}
+        ],
     })
     jid = change(client, f"/api/dynamic/mail/{mail_id(client)}").json()["job"]["id"]
     job = wait_job(client, jid, ("incomplete",))
@@ -674,7 +692,8 @@ def test_unknown_summary_check_is_incomplete_even_if_worker_claims_completion(se
 def test_completed_check_with_no_comparable_fact_is_reported_as_deferred(setup):
     client, service, _ = setup
     service.result["summary_check"] = {"status": "unknown", "parts_total": 1,
-        "parts_completed": 1, "parts_checked": 0, "parts_processed": 1, "parts_failed": 0, "findings": []}
+        "parts_completed": 1, "parts_checked": 0, "parts_processed": 1,
+        "parts_failed": 0, "findings": []}
     jid = change(client, f"/api/dynamic/mail/{mail_id(client)}").json()["job"]["id"]
     job = wait_job(client, jid)
     assert job["status"] == "completed" and job["observation"] == "unknown"

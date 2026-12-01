@@ -1,6 +1,20 @@
 import base64
 
-from test_mail100_integrated import attachment_counts, load_demo_messages, requires_recovery
+from test_mail100_integrated import (
+    attachment_counts,
+    experiment_limits,
+    load_demo_messages,
+    requires_recovery,
+)
+
+
+def test_experiment_limits_allow_an_explicit_long_mail_budget(monkeypatch):
+    monkeypatch.delenv("PRODOG_ISSUE89_MAX_CALLS", raising=False)
+    monkeypatch.delenv("PRODOG_ISSUE89_TOTAL_SECONDS", raising=False)
+    assert experiment_limits() == {"max_calls": 8, "max_tokens": 2048, "total_seconds": 240}
+    monkeypatch.setenv("PRODOG_ISSUE89_MAX_CALLS", "2048")
+    monkeypatch.setenv("PRODOG_ISSUE89_TOTAL_SECONDS", "3600")
+    assert experiment_limits() == {"max_calls": 2048, "max_tokens": 2048, "total_seconds": 3600}
 
 
 def test_attachment_counts_record_parsed_and_excluded_pdfs():

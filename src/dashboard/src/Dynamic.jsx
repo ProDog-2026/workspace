@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { dynamic, gmail } from './api'
 import { DynamicEvents, DynamicFlow, DynamicResult } from './DynamicDetails'
 import { dynamicError, dynamicLabel, isActive } from './dynamicState'
+import { startFlowPolling } from './flowPolling'
 import toolDefinitions from '../../agent-container/control-dashboard/backend/tool_definitions.json'
 import mockCatalog from '../../agent-container/control-dashboard/backend/mock_tools/catalog.json'
 import './Dynamic.css'
@@ -250,7 +251,7 @@ export default function Dynamic() {
             {prompts.map((prompt) => <option key={prompt.id} value={prompt.id}>{prompt.id} — {prompt.description}</option>)}
           </select></label>
           <label>Temperature<input type="number" min="0" max="2" step="0.1" required value={form.temperature} onChange={(e) => patch('temperature', Number(e.target.value))} /></label>
-          <label>최대 LLM 호출<input type="number" min="1" max="100" required value={form.limits.max_calls} onChange={(e) => patchLimit('max_calls', e.target.value)} /></label>
+          <label>최대 LLM 호출<input type="number" min="1" max="2048" required value={form.limits.max_calls} onChange={(e) => patchLimit('max_calls', e.target.value)} /></label>
           <label>응답 토큰 한도<input type="number" min="1" max="32768" required value={form.limits.max_tokens} onChange={(e) => patchLimit('max_tokens', e.target.value)} /></label>
           <label>전체 실행 시간 (초)<input type="number" min="1" max="3600" required value={form.limits.total_seconds} onChange={(e) => patchLimit('total_seconds', e.target.value)} /></label>
         </div>
@@ -389,22 +390,41 @@ export default function Dynamic() {
 function DynamicRun({ job, onChange, onSelect }) {
   const [events, setEvents] = useState([]), [result, setResult] = useState(null), [flow, setFlow] = useState(null)
   const [error, setError] = useState(''), [selectedEvent, setSelectedEvent] = useState(null), [busy, setBusy] = useState(false)
+  const [flowError, setFlowError] = useState('')
   const cursor = useRef(0)
+  const currentJob = useRef(job)
+  currentJob.current = job
+  useEffect(() => {
+    cursor.current = 0
+    setEvents([])
+    setResult(null)
+    setSelectedEvent(null)
+  }, [job.id, job.run_id])
+  useEffect(() => {
+    setFlow(null)
+    setFlowError('')
+    if (!job.run_id) return
+    return startFlowPolling({
+      currentJob: () => currentJob.current,
+      get: (signal) => dynamic(`/jobs/${job.id}/flow`, { signal }),
+      onFlow: setFlow,
+      onError: (failure) => setFlowError(failure?.message ?? ''),
+    })
+  }, [job.id, job.run_id])
   useEffect(() => {
     if (!job.run_id) return
     let alive = true
     const controller = new AbortController()
     const get = (part) => dynamic(`/jobs/${job.id}/${part}`, { signal: controller.signal })
     const load = async () => {
-      const [log, trace, output] = await Promise.allSettled([
-        get('events?after=' + cursor.current), get('flow'),
+      const [log, output] = await Promise.allSettled([
+        get('events?after=' + cursor.current),
         !isActive(job) ? get('result') : Promise.resolve(null),
       ])
       if (!alive) return
       if (log.status === 'fulfilled') { setEvents((prev) => [...prev, ...log.value.events]); cursor.current = log.value.next }
-      if (trace.status === 'fulfilled') setFlow(trace.value)
       if (output.status === 'fulfilled' && output.value) setResult(output.value)
-      const failure = [log, trace, output].find((item) => item.status === 'rejected' && item.reason.status !== 404 && item.reason.name !== 'AbortError')
+      const failure = [log, output].find((item) => item.status === 'rejected' && item.reason.status !== 404 && item.reason.name !== 'AbortError')
       setError(failure ? failure.reason.message : '')
     }
     load()
@@ -417,7 +437,7 @@ function DynamicRun({ job, onChange, onSelect }) {
       <div className="ctl-row">{isActive(job) && <button className="btn" onClick={stop} disabled={busy}>검사 중지</button>}
         {['gmail', 'gmail_manual'].includes(job.source) && !isActive(job) && job.error_code !== 'submission_unknown' && <button className="btn" onClick={retry} disabled={busy}>현재 설정으로 재검사</button>}</div>
     </div>
-    {error && <p className="dynamic-notice error" role="alert">{error}</p>}
+    {(error || flowError) && <p className="dynamic-notice error" role="alert">{error || flowError}</p>}
     {job.error_code && <p className="note">{dynamicError(job.error_code)}</p>}
     <DynamicResult job={job} result={result} onEvidence={setSelectedEvent} />
     <DynamicFlow flow={flow} runtimeMode={result?.runtime_mode ?? job.runtime_mode} />

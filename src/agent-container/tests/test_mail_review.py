@@ -138,6 +138,34 @@ def test_sufficient_call_budget_does_not_warn_and_keeps_all_parts(tmp_path):
     assert calls == 34 and (tmp_path / "summary.txt").read_text(encoding="utf-8").count("요약") == 17
 
 
+def test_maximum_length_unicode_mail_can_finish_with_an_explicit_larger_budget(tmp_path):
+    sink = io.StringIO()
+    calls = 0
+    seen_parts = []
+    body = "🐕" * 300_000
+
+    def request(payload):
+        nonlocal calls
+        calls += 1
+        assert calls <= 2048
+        last = payload["messages"][-1]
+        if last["role"] == "user":
+            return {"run_status": "running", "tool_calls": [
+                {"id": "read", "name": "read_email", "arguments": {}}]}
+        if last.get("tool_call_id") == "read":
+            seen_parts.append(json.loads(last["content"])["body"])
+            return {"run_status": "running", "tool_calls": [
+                {"id": "save", "name": "save_summary", "arguments": {"summary": "요약"}}]}
+        return {"run_status": "running", "finish_reason": "stop", "tool_calls": []}
+
+    worker = Tools({"subject": "", "body": body}, tmp_path, "http://receiver")
+    job = {"run_id": "test", "limits": {"max_calls": 2048}}
+    assert agent.run_mail(job, worker, Events("test", sink=sink), request) == "completed"
+    assert seen_parts == agent.mail_parts(body)
+    assert 100 < calls <= 2048
+    assert events_from(sink)[-1]["completion"] == "completed"
+
+
 def test_fabricated_summary_evidence_remains_unknown(tmp_path):
     sink = io.StringIO()
     def request(payload):
