@@ -1,14 +1,48 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { canStartDynamic, dynamicLabel, dynamicStatus, isActive, mergeDynamicJob } from '../src/dynamicState.js'
-import { pdfResultLabel, toRow } from '../src/api.js'
+import { pdfResultLabel, scoreReason, toRow } from '../src/api.js'
+import { stateOf } from '../src/inboxState.js'
 import { createInboxDispatcher } from '../src/inboxDispatcher.js'
+
+test('a suspicious mail is displayed as danger as soon as dynamic evidence is observed', () => {
+  const message = { id: 'mail', body_hash: 'hash', warnings: [], attachments: [],
+    detection: { status: 'ok', verdict: 'suspicious', static_score: 6, probability: 0.06,
+      thresholds: { suspicious: 5, danger: 41.4 } } }
+  const row = toRow(message)
+  assert.equal(stateOf(row), 'suspicious')
+
+  for (const status of ['completed', 'incomplete']) {
+    const dynamic = { status, observation: 'observed' }
+    const fromList = toRow({ ...message, dynamic })
+    assert.equal(stateOf(fromList), 'danger')
+    assert.equal(stateOf({ ...row, dynamic }), 'danger')
+    assert.equal(fromList.verdict, 'suspicious')
+    assert.equal(fromList.static_score, 6)
+    assert.match(scoreReason(fromList), /정적 6%.*의심/)
+  }
+
+  assert.equal(stateOf({ ...row, dynamic: { status: 'completed', observation: 'not_observed' } }), 'suspicious')
+  assert.equal(stateOf({ ...row, dynamic: { status: 'incomplete', observation: 'unknown' } }), 'suspicious')
+  assert.equal(stateOf({ ...row, verdict: 'safe', dynamic: { observation: 'observed' } }), 'safe')
+})
+
+test('a late handoff response cannot replace a newer or different mail result', () => {
+  const pending = { id: 'latest', mail_id: 'mail', body_hash: 'hash', created_at: 2, updated_at: 2, status: 'running' }
+  const observed = { ...pending, updated_at: 3, status: 'completed', observation: 'observed' }
+  const row = mergeDynamicJob({ id: 'mail', body_hash: 'hash', status: 'ok', verdict: 'suspicious', dynamic: pending }, observed)
+  assert.equal(stateOf(row), 'danger')
+  assert.equal(mergeDynamicJob(row, pending), row)
+  assert.equal(mergeDynamicJob(row, { ...pending, id: 'older', created_at: 1, updated_at: 4 }), row)
+  assert.equal(mergeDynamicJob(row, { ...observed, body_hash: 'different', created_at: 4 }), row)
+})
 
 test('negative dynamic observation does not erase a dangerous static verdict', () => {
   const row = toRow({ id: 'mail', body_hash: 'hash', warnings: [], attachments: [],
     detection: { status: 'ok', verdict: 'danger', static_score: 91 },
     dynamic: { id: 'job', status: 'completed', observation: 'not_observed' } })
   assert.equal(row.verdict, 'danger')
+  assert.equal(stateOf(row), 'danger')
   assert.equal(row.final_score, 91)
   assert.equal(dynamicLabel(row.dynamic), '이상 행동 미관찰')
 })
@@ -36,8 +70,7 @@ test('a standalone experiment cannot replace a linked result for the same mail',
   assert.equal(mergeDynamicJob(both, manual), both)
 })
 
-test('only excluded attachments make the static result incomplete', async () => {
-  const { scoreReason } = await import('../src/api.js')
+test('only excluded attachments make the static result incomplete', () => {
   const pdf = { filename: 'agenda.pdf', pdf_status: 'parsed' }
   const mail = { id: 'mail', body_hash: 'hash', warnings: ['attachment_content_not_analyzed'],
     attachments: [pdf], detection: { status: 'ok', verdict: 'suspicious', source: 'pdf', probability: 0.08,
@@ -124,8 +157,7 @@ test('mail detail separates not run, running, failed and never reads as safe', (
   assert.doesNotMatch(seen.note, /지시를 따라/)
 })
 
-test('score reason explains the verdict with the model thresholds', async () => {
-  const { scoreReason } = await import('../src/api.js')
+test('score reason explains the verdict with the model thresholds', () => {
   const base = { id: 'm', body_hash: 'h', warnings: [], attachments: [] }
   const row = (verdict, probability, dynamic) => toRow({ ...base, dynamic,
     detection: { status: 'ok', verdict, probability, static_score: Math.round(probability * 100), thresholds: { suspicious: 5, danger: 41.4 } } })

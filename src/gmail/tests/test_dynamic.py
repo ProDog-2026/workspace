@@ -1,6 +1,7 @@
 """The public Gmail API gates and owns dynamic executions; Ollama/Docker stay external."""
 
 import asyncio
+import base64
 import json
 import time
 
@@ -143,6 +144,175 @@ def wait_job(client, job_id, states=("completed", "failed")):
 
 def mail_id(client):
     return client.get("/api/mails").json()["messages"][0]["id"]
+
+
+def test_experiment_pdf_is_extracted_and_submitted_without_storing_raw_input(setup):
+    client, service, config = setup
+    pdf = base64.b64encode(pdf_bytes("Synthetic attachment text")).decode()
+    response = change(client, "/api/dynamic/experiments", {
+        "subject": "Test", "body": "Synthetic email",
+        "pdf": {"filename": "sample.pdf", "data": pdf},
+    })
+    assert response.status_code == 202, response.text
+    job = response.json()["job"]
+    assert job["attachments_count"] == 1
+    assert wait_job(client, job["id"])["status"] == "completed"
+    assert service.submitted[-1]["email"]["body"] == (
+        "Synthetic email\n\nUNTRUSTED PDF ATTACHMENT 1\nSynthetic attachment text"
+    )
+    assert b"Synthetic attachment text" not in config.database_path.read_bytes()
+
+
+def test_text_experiment_rejects_non_pdf_filename(setup):
+    client, service, _ = setup
+    response = change(client, "/api/dynamic/experiments", {
+        "body": "Synthetic email",
+        "pdf": {"filename": "sample.txt", "data": base64.b64encode(pdf_bytes("text")).decode()},
+    })
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "invalid_file"
+    assert not service.submitted
+
+
+@pytest.mark.parametrize("same_pdf", [True, False])
+def test_eml_experiment_extracts_uploaded_pdf_once(setup, monkeypatch, same_pdf):
+    from email.message import EmailMessage
+
+    import prodog_gmail.dynamic_api as dynamic_api
+    import prodog_gmail.mail as mail_module
+
+    client, service, _ = setup
+    embedded = pdf_bytes("Synthetic embedded document")
+    uploaded = embedded if same_pdf else pdf_bytes("Synthetic separate document")
+    message = EmailMessage()
+    message["Subject"] = "Synthetic mail"
+    message.set_content("Synthetic body")
+    message.add_attachment(embedded, maintype="application", subtype="pdf", filename="inside.pdf")
+    calls = []
+    extract = mail_module.extract_pdf_text
+
+    def tracked(payload, max_chars):
+        calls.append(payload)
+        return extract(payload, max_chars)
+
+    monkeypatch.setattr(mail_module, "extract_pdf_text", tracked)
+    monkeypatch.setattr(dynamic_api, "extract_pdf_text", tracked)
+    response = change(client, "/api/dynamic/experiments", {
+        "eml": {"filename": "sample.eml", "data": base64.b64encode(message.as_bytes()).decode()},
+        "pdf": {"filename": "upload.pdf", "data": base64.b64encode(uploaded).decode()},
+    })
+    assert response.status_code == 202, response.text
+    assert calls.count(uploaded) == 1
+    assert response.json()["job"]["attachments_count"] == (1 if same_pdf else 2)
+    assert wait_job(client, response.json()["job"]["id"])["status"] == "completed"
+    assert service.submitted
+
+
+@pytest.mark.parametrize("payload,code", [
+    ("not-base64!", "invalid_pdf"),
+    (base64.b64encode(b"not a PDF").decode(), "pdf_invalid"),
+    (base64.b64encode(pdf_bytes()).decode(), "pdf_no_text"),
+    (base64.b64encode(pdf_bytes(password="synthetic")).decode(), "pdf_encrypted"),
+])
+def test_experiment_rejects_unreadable_pdf(setup, payload, code):
+    client, service, _ = setup
+    response = change(client, "/api/dynamic/experiments", {
+        "body": "Synthetic email", "pdf": {"filename": "sample.pdf", "data": payload},
+    })
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == code
+    assert not service.submitted
+
+
+def test_experiment_eml_extracts_body_and_pdfs_without_storing_raw_input(setup):
+    from email.message import EmailMessage
+
+    client, service, config = setup
+    embedded = pdf_bytes("Synthetic embedded PDF")
+    extra = pdf_bytes("Synthetic extra PDF")
+    mail = EmailMessage()
+    mail["Subject"] = "Synthetic EML subject"
+    mail["From"] = "sender@example.test"
+    mail.set_content("Synthetic plain body")
+    mail.add_alternative("<html><!-- Synthetic HTML comment --></html>", subtype="html")
+    mail.add_attachment(embedded, maintype="application", subtype="pdf", filename="embedded.pdf")
+    raw_eml = base64.b64encode(mail.as_bytes()).decode()
+
+    # Matching supplemental PDF is deduplicated and included once.
+    first = change(client, "/api/dynamic/experiments", {
+        "eml": {"filename": "sample.eml", "data": raw_eml},
+        "pdf": {"filename": "same.pdf", "data": base64.b64encode(embedded).decode()},
+    })
+    assert first.status_code == 202, first.text
+    job = first.json()["job"]
+    assert job["source"] == "experiment"
+    assert job["subject"] == "Synthetic EML subject"
+    assert job["attachments_count"] == 1
+    assert job["pdf_attachments_count"] == 1
+    assert wait_job(client, job["id"])["status"] == "completed"
+    submitted = service.submitted[-1]["email"]
+    assert submitted["subject"] == "Synthetic EML subject"
+    assert "UNTRUSTED EMAIL DATA" in submitted["body"]
+    assert "sender@example.test" in submitted["body"]
+    assert "Synthetic plain body" in submitted["body"]
+    assert "Synthetic HTML comment" in submitted["body"]
+    assert submitted["body"].count("Synthetic embedded PDF") == 1
+    db_bytes = config.database_path.read_bytes()
+    assert b"Synthetic plain body" not in db_bytes
+    assert b"Synthetic embedded PDF" not in db_bytes
+
+    # Distinct supplemental PDF is appended in addition to the embedded PDF.
+    second = change(client, "/api/dynamic/experiments", {
+        "eml": {"filename": "sample.eml", "data": raw_eml},
+        "pdf": {"filename": "extra.pdf", "data": base64.b64encode(extra).decode()},
+    })
+    assert second.status_code == 202, second.text
+    job2 = second.json()["job"]
+    assert job2["attachments_count"] == 2
+    assert job2["pdf_attachments_count"] == 2
+    assert wait_job(client, job2["id"])["status"] == "completed"
+    body2 = service.submitted[-1]["email"]["body"]
+    assert "UNTRUSTED PDF ATTACHMENT 1\nSynthetic embedded PDF" in body2
+    assert "UNTRUSTED PDF ATTACHMENT 2\nSynthetic extra PDF" in body2
+
+
+@pytest.mark.parametrize("payload,code", [
+    (
+        {
+            "eml": {
+                "filename": "bad.txt",
+                "data": base64.b64encode(b"Subject: x\r\n\r\nhi").decode(),
+            }
+        },
+        "invalid_file",
+    ),
+    (
+        {
+            "eml": {
+                "filename": "bad.eml",
+                "data": base64.b64encode(b"not an rfc5322 email").decode(),
+            }
+        },
+        "invalid_eml",
+    ),
+    (
+        {
+            "eml": {
+                "filename": "ok.eml",
+                "data": base64.b64encode(b"Subject: ok\r\nFrom: a@example.test\r\n\r\nhi").decode(),
+            },
+            "pdf": {"filename": "bad.pdf", "data": base64.b64encode(b"not a pdf").decode()},
+        },
+        "pdf_invalid",
+    ),
+    ({"subject": "empty", "body": "   "}, "invalid_request"),
+])
+def test_experiment_rejects_invalid_eml_or_empty_body(setup, payload, code):
+    client, service, _ = setup
+    response = change(client, "/api/dynamic/experiments", payload)
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == code
+    assert not service.submitted
 
 
 def test_get_never_starts_container(setup):

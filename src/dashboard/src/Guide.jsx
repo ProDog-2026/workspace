@@ -39,7 +39,7 @@ export default function Guide() {
 
     <section className="guide-reading" aria-labelledby="guide-dynamic">
       <h2 id="guide-dynamic">동적 검사는 별도 준비가 필요해요</h2>
-      <p>정적 검사에서 의심·위험으로 분류된 메일은 상세 화면에서 동적 검사를 시작할 수 있어요. 동적 검사 페이지에서 Ollama 주소와 모델을 선택하고 연결·도구 호출 확인을 진행하세요. 동적 검사가 실패해도 메일 상세에서 정적 판정을 볼 수 있어요.</p>
+      <p>본문 정적 검사에서 의심·위험으로 분류된 메일은 상세 화면에서 동적 검사를 시작할 수 있어요. 의심 메일에서 이상 행동이 관찰되면 최종 판정이 위험으로 바뀌어요. 동적 검사 페이지에서 Ollama 주소와 모델을 선택하고 연결·도구 호출 확인을 진행하세요. 동적 검사가 실패해도 메일 상세에서 정적 판정을 볼 수 있어요.</p>
       <a href="#/dynamic">동적 검사 설정 열기 <span aria-hidden="true">→</span></a>
     </section>
 

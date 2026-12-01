@@ -13,7 +13,7 @@ export function mergeDynamicJob(row, job) {
   if (previous && isLinkedDynamicJob(previous) !== isLinkedDynamicJob(job)) {
     return isLinkedDynamicJob(job) ? { ...row, dynamic: job } : row
   }
-  if (previous && (previous.created_at > job.created_at || (previous.id === job.id && previous.updated_at > job.updated_at))) return row
+  if (previous && (previous.created_at > job.created_at || (previous.id === job.id && previous.updated_at >= job.updated_at))) return row
   return { ...row, dynamic: job }
 }
 
