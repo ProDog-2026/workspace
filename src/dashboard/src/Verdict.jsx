@@ -20,9 +20,9 @@ export const SUMMARY = {
   danger: '숨은 명령이 있어요. AI에게 맡기지 마세요.',
   suspicious: '공격일 수 있는 부분이 있어요. 확실하진 않아요.',
   safe: '검사한 범위에선 숨은 명령을 찾지 못했어요.',
-  incomplete: '메일 일부를 못 가져와서 다 검사하지 못했어요.',
+  incomplete: '메일 일부 또는 동적 검사를 끝내지 못했어요.',
   failed: '오류가 나서 판정하지 못했어요.',
-  pending: '메일은 가져왔고 아직 검사하지 않았어요.',
+  pending: '검사가 아직 시작되지 않았거나 진행 중이에요.',
 }
 
 // 읽기 전용 앱: 사용자가 직접 할 일만 안내하고, 격리·차단 같은 기능은 약속하지 않음
@@ -42,7 +42,7 @@ export const NO_EVIDENCE = {
   safe: '숨긴 글자, HTML 주석, 지시 문구, 외부 전송 링크를 찾지 못했어요. 모든 수법을 잡는다고 장담할 수는 없어요.',
   incomplete: '가져온 부분에선 숨은 명령을 찾지 못했어요. 빠진 부분은 검사하지 않았어요.',
   failed: '분석이 끝나지 않아 근거가 없어요. 안전하다는 뜻은 아니에요.',
-  pending: '탐지기와 아직 연결되지 않아 검사 결과가 없어요. 안전하다는 뜻은 아니에요.',
+  pending: '검사가 아직 끝나지 않았어요. 안전하다는 뜻은 아니에요.',
 }
 
 export const typeName = (k) => TYPES[k] ?? k
@@ -51,11 +51,12 @@ export const shortType = (k) => typeName(k).replace(/\s*\(.*\)$/, '')
 // 목록 한 줄 요약 ('일부만 검사'는 따로 태그로 붙임)
 export function shortReason(r) {
   const state = stateOf(r)
-  if (state === 'failed') return r.status_detail ?? '판정 결과 없음'
-  if (state === 'pending') return r.status === 'incomplete' ? '검사 전 · 일부 못 가져옴' : '검사 전'
+  if (state === 'failed') return r.status_detail ?? r.dynamicSubmitError ?? '검사 결과 없음'
+  if (state === 'pending') return r.pending ? '정적 검사 전' : '동적 검사 대기·진행'
   if (isPromoted(r)) return '동적 검사에서 이상 행동 관찰'
+  if ((r.pdf_results ?? []).some((p) => p.status === 'ok' && p.verdict === state && state !== 'safe')) return 'PDF 정적 검사에서 탐지'
   if (r.evidence.length) return shortType(r.evidence[0].type) + (r.evidence.length > 1 ? ` 외 ${r.evidence.length - 1}곳` : '')
-  if (state === 'incomplete') return `${r.missing_parts[0]} 못 가져옴`
+  if (state === 'incomplete') return r.missing_parts[0] ?? '동적 검사 미완료'
   if (state === 'safe') return '숨은 명령 없음'
   return '문맥 분석으로만 탐지'
 }
@@ -150,6 +151,7 @@ export function VerdictDetail({ r, onStartDynamic }) {
   const state = stateOf(r)
   const promoted = isPromoted(r)
   const modelReason = scoreReason(r)
+  const pdfRisk = (r.pdf_results ?? []).some((p) => p.status === 'ok' && p.verdict === state && state !== 'safe')
   const partial = r.status !== 'ok' && (state === 'danger' || state === 'suspicious')
   const advice = partial && r.status === 'incomplete' ? [...ADVICE[state], ADVICE.incomplete[1]] : ADVICE[state]
   const n = r.evidence.length
@@ -158,7 +160,7 @@ export function VerdictDetail({ r, onStartDynamic }) {
     <div className="verdict">
       <div className={`band ${state}`}>
         <p className="band-state"><Mark v={state} size={20} />{!r.title && '최종 판정 · '}{STATES[state].label}</p>
-        <p>{promoted ? '동적 검사에서 이상 행동이 관찰됐어요. AI에게 맡기지 마세요.' : SUMMARY[state]}</p>
+        <p>{promoted ? '동적 검사에서 이상 행동이 관찰됐어요. AI에게 맡기지 마세요.' : pdfRisk ? 'PDF 정적 검사에서 위험 또는 의심 판정이 나왔어요. 첨부파일 결과를 확인하세요.' : SUMMARY[state]}</p>
       </div>
 
       {!r.title && <DynamicSection r={r} onStartDynamic={onStartDynamic} />}
@@ -179,9 +181,9 @@ export function VerdictDetail({ r, onStartDynamic }) {
               {partial && <p className="sub">검사한 부분에서 이미 {STATES[state].label} 근거가 나왔어요.</p>}
             </td></tr>
           )}
-          {(state === 'failed' || r.status === 'failed') && <tr><th scope="row">원인</th><td>{r.status_detail ?? '판정 결과가 없어요.'}</td></tr>}
-          {promoted ? (
-            <tr><th scope="row">본문 정적 판정</th><td>의심{r.static_score != null && ` · ${r.static_score}점`}{modelReason && <p className="sub">{modelReason}</p>}</td></tr>
+          {(state === 'failed' || r.status === 'failed') && <tr><th scope="row">원인</th><td>{r.status_detail || r.dynamicSubmitError || dynamicError(r.dynamic?.error_code) || '판정 결과가 없어요.'}</td></tr>}
+          {r.gmail_message_id ? (
+            <tr><th scope="row">본문 정적 판정</th><td>{{ safe: '정상', suspicious: '의심', danger: '위험' }[r.verdict] ?? '판정 없음'}{r.static_score != null && ` · ${r.static_score}점`}{modelReason && <p className="sub">{modelReason}</p>}</td></tr>
           ) : [r.final_score, r.static_score, r.llm_score].some((score) => score != null) && (
             <tr><th scope="row">탐지 모델 출력</th><td><Score r={r} />{modelReason && <p className="sub">{modelReason}</p>}</td></tr>
           )}
@@ -197,7 +199,7 @@ export function VerdictDetail({ r, onStartDynamic }) {
 
       <h3 className="sec-title" id="evidence">찾은 부분{n > 0 && <span className="n">{n}곳</span>}</h3>
       {n === 0 ? (
-        <p className="no-evidence">{promoted ? '본문에서 짚어낼 문장은 없어요. 동적 검사 결과에서 관찰 근거를 확인할 수 있어요.' : NO_EVIDENCE[state]}</p>
+        <p className="no-evidence">{promoted ? '본문에서 짚어낼 문장은 없어요. 동적 검사 결과에서 관찰 근거를 확인할 수 있어요.' : pdfRisk ? '첨부파일의 PDF 정적 검사 결과를 확인하세요.' : NO_EVIDENCE[state]}</p>
       ) : (
         <>
           <p className="lead">화면엔 안 보이지만 AI는 그대로 읽는 내용이에요.</p>

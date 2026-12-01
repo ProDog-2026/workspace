@@ -26,7 +26,7 @@ export async function dynamic(path, { method = 'GET', body, signal } = {}) {
   const res = await fetch('/api/dynamic' + path, { method, headers, signal,
     body: body === undefined ? undefined : JSON.stringify(body) }).catch((error) => {
     if (error.name === 'AbortError') throw error
-    throw new Error(DOWN)
+    throw Object.assign(new Error(DOWN), { code: UNREACHABLE })
   })
   const data = await res.json().catch(() => ({}))
   if (!res.ok) throw Object.assign(new Error(data.error?.message ?? DOWN), { code: data.error?.code, status: res.status })

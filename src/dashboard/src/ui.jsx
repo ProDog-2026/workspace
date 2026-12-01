@@ -7,9 +7,9 @@ export const STATES = {
   danger: { label: '위험' },
   suspicious: { label: '의심' },
   safe: { label: '정상' },
-  incomplete: { label: '수집 불완전' },
+  incomplete: { label: '검사 불완전' },
   failed: { label: '분석 실패' },
-  pending: { label: '검사 전' },
+  pending: { label: '검사 대기·진행' },
 }
 
 // 목록 정렬: 위험 → 의심 → 수집 불완전 → 분석 실패 → 정상, 같은 상태 안에서는 최신순
