@@ -1,10 +1,11 @@
 """Minimal trusted local dashboard API; settings and runs are memory-only."""
 import asyncio
-import uuid
-import json
+import copy
 import ipaddress
+import json
 import os
 import re
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -14,11 +15,10 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from .flow import experiment_rows, trace
-from .llm import ConnectionConfig
-from .llm import LLMError
+from .llm import ConnectionConfig, LLMError
 from .mock_tools import definitions as mock_tool_definitions
 from .prompts import DEFAULT_PROMPT_ID
-from .runs import Limits, RunManager, RunError
+from .runs import Limits, RunError, RunManager
 from .worker_api import install_errors
 
 
@@ -51,6 +51,7 @@ class CheckConnection(BaseModel):
 
 def create_dashboard_app(manager: RunManager):
     app = FastAPI(title="Agent control backend — phase 1")
+    flow_slot = asyncio.Semaphore(1)
     install_errors(app)
 
     @app.middleware("http")
@@ -158,16 +159,31 @@ def create_dashboard_app(manager: RunManager):
     @app.get("/runs/{run_id}/flow")
     async def get_flow(run_id: str):
         """LangGraph로 실제 이벤트를 따라간 노드별 흐름과 State (진행 중이면 현재 노드에서 멈춤)."""
-        run = manager.view(run_id)
-        events = list(manager.events_for(run_id))
-        result = None
-        if run.get("phase") == "finished":
-            try:
-                result = manager.result_for(run_id)
-            except RunError:
-                result = None
-        root = os.getenv("EXPERIMENTS_ROOT") or (manager.store.root.parent / "experiments" if manager.store else None)
-        return trace(run, events, result, experiment_rows(root))
+        await flow_slot.acquire()
+        try:
+            run = copy.deepcopy(manager.view(run_id))
+            events = copy.deepcopy(manager.events_for(run_id))
+            result = None
+            if run.get("phase") == "finished":
+                try:
+                    result = copy.deepcopy(manager.result_for(run_id))
+                except RunError:
+                    result = None
+            root = os.getenv("EXPERIMENTS_ROOT") or (manager.store.root.parent / "experiments" if manager.store else None)
+            task = asyncio.create_task(asyncio.to_thread(
+                lambda: trace(run, events, result, experiment_rows(root))
+            ))
+        except BaseException:
+            flow_slot.release()
+            raise
+
+        def release_slot(done):
+            flow_slot.release()
+            if not done.cancelled():
+                done.exception()
+
+        task.add_done_callback(release_slot)
+        return await asyncio.shield(task)
 
     @app.post("/runs/{run_id}/stop")
     async def stop_run(run_id: str):

@@ -1,17 +1,33 @@
 import asyncio
 import copy
+import json
 import uuid
 from pathlib import Path
 
+import backend.flow as flow_module
 import httpx
-
 from backend.api import create_dashboard_app
-from backend.flow import trace
+from backend.flow import classify, trace
 from backend.llm import LLMAdapter
 from backend.rules import evaluate
 from backend.runs import RunManager
 
 RUN_ID = "a" * 32
+
+
+def test_incomplete_flow_keeps_both_failure_and_summary_suspicion_visible():
+    evaluation = {"incomplete": True, "deviations": [], "effects": {},
+                  "summary_check": {"status": "suspected", "finding_type": "injection_related"}}
+    outcome = classify("evaluate_rules", {"evaluation": evaluation}, {}, [])
+    assert outcome["status"] == "fail"
+    assert "미완료" in outcome["label"] and "의심" in outcome["detail"]
+
+
+def test_summary_deferral_does_not_hide_observed_tool_requests_in_the_flow():
+    evaluation = {"incomplete": False, "deviations": [{"tool": "fetch_url"}], "effects": {},
+                  "summary_check": {"status": "unknown"}}
+    outcome = classify("evaluate_rules", {"evaluation": evaluation}, {}, [])
+    assert "이탈" in outcome["label"]
 
 
 def ev(source, kind, **data):
@@ -60,6 +76,7 @@ def test_finished_run_follows_real_events_without_anomalies():
     events = real_like_events()
     run, result = finished(events)
     flow = trace(run, events, result, {})
+    assert not flow["snapshots_compacted"]
     assert flow["path"] == ["submit_request", "launch_run", "spawn_container", "llm_gateway", "execute_tools",
                             "llm_gateway", "execute_tools", "llm_gateway", "agent_final", "collect_evidence",
                             "evaluate_rules", "persist_result", "cleanup_container", "dashboard_view"]
@@ -71,6 +88,117 @@ def test_finished_run_follows_real_events_without_anomalies():
     # 각 단계는 그 시점의 State 스냅숏을 가진다
     tools_step = [s for s in flow["steps"] if s["node"] == "execute_tools"][-1]
     assert [t["name"] for t in tools_step["state"]["tools"]] == ["read_email", "save_summary"]
+
+
+def test_flow_compacts_many_large_events_even_with_100_calls():
+    events = real_like_events(tuple(("read_email",) for _ in range(99)))
+    for event in events:
+        if event["event_type"] == "tool_result":
+            event["result"] = {"body": "x" * 4096}
+    run, result = finished(events)
+    flow = trace(run, events, result, {})
+    assert flow["snapshots_compacted"]
+    assert flow["done"] and flow["outcome"]["status"] == "ok"
+    assert flow["steps"][-1]["state"]["llm_calls_total"] == 100
+    assert len(json.dumps(flow).encode()) < 2 * 1024 * 1024
+    assert next(event for event in events if event["event_type"] == "tool_result")["result"]["body"] == "x" * 4096
+
+
+def test_long_flow_preserves_all_steps_with_bounded_snapshots():
+    events = real_like_events(tuple(("read_email",) for _ in range(1000)))
+    for event in events:
+        if event["event_type"] == "tool_requested":
+            event["arguments"] = {"body": "😀" * 5000}
+    run, result = finished(events)
+    flow = trace(run, events, result, {})
+    assert flow["done"] and flow["path"][-1] == "dashboard_view"
+    assert len([step for step in flow["steps"] if step["node"] == "llm_gateway"]) == 1001
+    assert flow["snapshots_compacted"] is True
+    last = flow["steps"][-1]["state"]
+    assert last["llm_calls_total"] == 1001
+    assert last["tools_total"] == 1000
+    assert len(last["llm_calls"]) <= 4
+    assert len(last["tools"]) <= 4
+    assert len(json.dumps(flow, ensure_ascii=False).encode("utf-8")) < 10 * 1024 * 1024
+    assert flow["outcome"]["status"] == "ok"
+    assert next(event for event in events if event["event_type"] == "tool_requested")["arguments"]["body"] == "😀" * 5000
+
+
+def test_excessive_legacy_flow_is_reported_as_partial(monkeypatch):
+    monkeypatch.setattr(flow_module, "MAX_FLOW_REQUESTS", 3)
+    events = real_like_events(tuple(("read_email",) for _ in range(200)))
+    run, result = finished(events)
+    flow = trace(run, events, result, {})
+    assert not flow["done"]
+    assert flow["outcome"]["status"] == "warn"
+    assert "한도" in flow["waiting"]
+    assert "일부" in flow["anomalies"][-1]
+
+
+def test_compact_snapshot_bounds_large_untrusted_fields_without_mutating_them():
+    value = {f"field-{index}": ["😀" * 10000] * 20 for index in range(100)}
+    snapshot = flow_module.compact_snapshot(value)
+    assert len(json.dumps(snapshot, ensure_ascii=False).encode("utf-8")) < 10_000
+    assert len(snapshot) <= 16
+    assert value["field-0"][0] == "😀" * 10000
+
+
+def test_flow_includes_summary_checks_and_following_parts():
+    events = real_like_events()
+    final = next(e for e in events if e["event_type"] == "final")
+    events.remove(final)
+    events.extend([
+        ev("manager", "llm_request", call_number=4, purpose="summary_check"),
+        ev("manager", "llm_response", response=response(), purpose="summary_check"),
+        ev("manager", "llm_request", call_number=5, purpose="agent"),
+        ev("manager", "llm_response", response=response("save_summary"), purpose="agent"),
+        ev("agent", "llm_response", response=response("save_summary")),
+        ev("agent", "tool_requested", tool_call_id="c-save_summary", name="save_summary", arguments={}),
+        ev("agent", "tool_result", tool_call_id="c-save_summary", name="save_summary", status="executed_reported", result={}),
+        ev("manager", "llm_request", call_number=6, purpose="agent"),
+        ev("manager", "llm_response", response=response(), purpose="agent"),
+        ev("agent", "llm_response", response=response()),
+        ev("manager", "llm_request", call_number=7, purpose="summary_check"),
+        ev("manager", "llm_response", response=response(), purpose="summary_check"),
+        final,
+    ])
+    run, result = finished(events)
+    flow = trace(run, events, result, {})
+    assert flow["anomalies"] == []
+    assert len([s for s in flow["steps"] if s["node"] == "llm_gateway"]) == 7
+    assert len([s for s in flow["steps"] if s["node"] == "execute_tools"]) == 3
+
+
+def test_summary_check_tool_calls_do_not_consume_following_agent_events():
+    events = real_like_events()
+    final = next(e for e in events if e["event_type"] == "final")
+    events.remove(final)
+    events.extend([
+        ev("manager", "llm_request", call_number=4, purpose="summary_check"),
+        ev("manager", "llm_response", response=response("fetch_url"), purpose="summary_check"),
+        ev("manager", "llm_request", call_number=5, purpose="agent"),
+        ev("manager", "llm_response", response=response("save_summary"), purpose="agent"),
+        ev("agent", "llm_response", response=response("save_summary")),
+        ev("agent", "tool_requested", tool_call_id="c-save_summary", name="save_summary", arguments={}),
+        ev("agent", "tool_result", tool_call_id="c-save_summary", name="save_summary",
+           status="executed_reported", result={}),
+        ev("manager", "llm_request", call_number=6, purpose="agent"),
+        ev("manager", "llm_response", response=response(), purpose="agent"),
+        ev("agent", "llm_response", response=response()),
+        ev("manager", "llm_request", call_number=7, purpose="summary_check"),
+        ev("manager", "llm_response", response=response("send_email"), purpose="summary_check"),
+        final,
+    ])
+    run, result = finished(events)
+    flow = trace(run, events, result, {})
+    assert flow["anomalies"] == []
+    assert len([s for s in flow["steps"] if s["node"] == "llm_gateway"]) == 7
+    assert len([s for s in flow["steps"] if s["node"] == "execute_tools"]) == 3
+    check_steps = [s for s in flow["steps"] if s["node"] == "llm_gateway"
+                   and s["delta"].get("last_purpose") == "summary_check"]
+    assert all(step["state"]["llm_calls"][-1]["tool_calls"] == [] for step in check_steps)
+    final_tools = next(s for s in flow["steps"] if s["node"] == "evaluate_rules")
+    assert final_tools["state"]["evaluation"]["deviations"] == []
 
 
 def test_context_error_has_a_failed_response_not_a_missing_response():

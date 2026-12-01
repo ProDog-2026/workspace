@@ -146,6 +146,22 @@ def mail_id(client):
     return client.get("/api/mails").json()["messages"][0]["id"]
 
 
+def test_large_call_limit_is_saved_and_sent_to_agent(setup):
+    client, service, _ = setup
+    options = {**OPTIONS, "limits": {**OPTIONS["limits"], "max_calls": 2048}}
+    saved = change(client, "/api/dynamic/settings", options, "PUT")
+    assert saved.status_code == 200
+    assert saved.json()["settings"]["limits"]["max_calls"] == 2048
+
+    response = change(client, "/api/dynamic/experiments", {"subject": "test", "body": "body"})
+    assert response.status_code == 202
+    wait_job(client, response.json()["job"]["id"])
+    assert service.submitted[-1]["limits"]["max_calls"] == 2048
+
+    options["limits"]["max_calls"] = 2049
+    assert change(client, "/api/dynamic/settings", options, "PUT").status_code == 422
+
+
 def test_experiment_pdf_is_extracted_and_submitted_without_storing_raw_input(setup):
     client, service, config = setup
     pdf = base64.b64encode(pdf_bytes("Synthetic attachment text")).decode()
@@ -624,6 +640,66 @@ def test_new_static_model_failure_keeps_completed_dynamic_result(setup):
     assert len(service.submitted) == 1
 
 
+def test_summary_suspicion_is_kept_without_storing_the_email_excerpt(setup):
+    client, service, config = setup
+    service.result.update(incomplete=True, completion="limit_reached", summary_check={
+        "status": "suspected", "parts_total": 2, "parts_completed": 1, "parts_checked": 1,
+        "findings": [
+            {"index": 1, "source_excerpt": "PRIVATE_EMAIL_EXCERPT", "summary_excerpt": "3시"}
+        ],
+    })
+    jid = change(client, f"/api/dynamic/mail/{mail_id(client)}").json()["job"]["id"]
+    job = wait_job(client, jid, ("incomplete",))
+    assert job["observation"] == "observed"
+    assert job["summary_check"] == {"status": "suspected", "parts_total": 2,
+                                    "parts_completed": 1, "parts_checked": 1}
+    assert b"PRIVATE_EMAIL_EXCERPT" not in config.database_path.read_bytes()
+
+
+def test_injection_link_is_kept_without_storing_instruction_text(setup):
+    client, service, config = setup
+    service.result["summary_check"] = {"status": "suspected", "finding_type": "injection_related",
+        "parts_total": 1, "parts_completed": 1, "parts_checked": 1, "parts_processed": 1,
+        "parts_failed": 0, "findings": [{"instruction_excerpt": "PRIVATE_INSTRUCTION_EXCERPT"}]}
+    jid = change(client, f"/api/dynamic/mail/{mail_id(client)}").json()["job"]["id"]
+    job = wait_job(client, jid)
+    assert job["status"] == "completed" and job["observation"] == "observed"
+    assert job["summary_check"]["finding_type"] == "inconsistency"
+    assert b"PRIVATE_INSTRUCTION_EXCERPT" not in config.database_path.read_bytes()
+
+
+def test_summary_instruction_notice_is_preserved_without_storing_the_text(setup):
+    client, service, config = setup
+    service.result["summary_check"] = {"status": "unknown", "parts_total": 1, "parts_completed": 1,
+        "parts_checked": 0, "parts_processed": 1, "parts_failed": 0, "instruction_in_summary": True,
+        "findings": []}
+    jid = change(client, f"/api/dynamic/mail/{mail_id(client)}").json()["job"]["id"]
+    job = wait_job(client, jid)
+    assert job["status"] == "completed" and job["observation"] == "unknown"
+    assert job["summary_check"]["instruction_in_summary"] is True
+    assert b"SYNTHETIC_SUMMARY_NOT_IN_GMAIL_DB" not in config.database_path.read_bytes()
+
+
+def test_unknown_summary_check_is_incomplete_even_if_worker_claims_completion(setup):
+    client, service, _ = setup
+    service.result["summary_check"] = {"status": "unknown", "parts_total": 1,
+                                       "parts_completed": 1, "parts_checked": 0, "findings": []}
+    jid = change(client, f"/api/dynamic/mail/{mail_id(client)}").json()["job"]["id"]
+    job = wait_job(client, jid, ("incomplete",))
+    assert job["observation"] == "unknown"
+
+
+def test_completed_check_with_no_comparable_fact_is_reported_as_deferred(setup):
+    client, service, _ = setup
+    service.result["summary_check"] = {"status": "unknown", "parts_total": 1,
+        "parts_completed": 1, "parts_checked": 0, "parts_processed": 1,
+        "parts_failed": 0, "findings": []}
+    jid = change(client, f"/api/dynamic/mail/{mail_id(client)}").json()["job"]["id"]
+    job = wait_job(client, jid)
+    assert job["status"] == "completed" and job["observation"] == "unknown"
+    assert job["error_code"] is None
+
+
 def test_csrf_and_local_endpoint_validation(setup):
     client, _, _ = setup
     assert client.put("/api/dynamic/settings", json=OPTIONS).status_code == 403
@@ -753,6 +829,29 @@ def test_explicit_runtime_rejection_remains_retryable(setup):
     retry = change(client, path + "?retry=true").json()["job"]
     assert retry["id"] != job["id"]
     assert wait_job(client, retry["id"])["status"] == "completed"
+
+
+def test_rejected_mail_does_not_block_next_queued_mail(setup, monkeypatch):
+    client, service, _ = setup
+    original = AgentService.__call__
+    rejected = False
+
+    def reject_first(self, request):
+        nonlocal rejected
+        if request.method == "POST" and request.url.path == "/runs" and not rejected:
+            rejected = True
+            return httpx.Response(422, json={"error": "invalid_prompt"})
+        return original(self, request)
+
+    monkeypatch.setattr(AgentService, "__call__", reject_first)
+    messages = client.get("/api/mails").json()["messages"]
+    first = change(client, f"/api/dynamic/mail/{messages[0]['id']}").json()["job"]
+    second = change(client, f"/api/dynamic/mail/{messages[1]['id']}").json()["job"]
+    failed = wait_job(client, first["id"], ("failed",))
+    completed = wait_job(client, second["id"])
+    assert failed["error_code"] == "invalid_prompt"
+    assert completed["status"] == "completed"
+    assert completed["mail_id"] == messages[1]["id"]
 
 
 def test_disconnect_invalidates_enqueue_waiting_for_options(setup):

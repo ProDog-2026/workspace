@@ -24,7 +24,7 @@ from .prompts import DEFAULT_PROMPT_ID, PromptStore
 
 class Limits(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    max_calls: int = Field(default=8, ge=1, le=100)
+    max_calls: int = Field(default=32, ge=1, le=2048)
     max_tokens: int = Field(default=2048, ge=1, le=32768)
     total_seconds: float = Field(default=600, gt=0, le=3600)
 
@@ -188,7 +188,7 @@ class RunManager:
         self.settings.pop(run_id, None)
         return {"deleted": True}
 
-    async def infer(self, run_id, token, messages, tools):
+    async def infer(self, run_id, token, messages, tools, *, purpose="agent"):
         run = self.get(run_id)
         async with run.lock:
             if not token or not run.token or not secrets.compare_digest(token.encode(), run.token.encode()):
@@ -200,20 +200,22 @@ class RunManager:
                 run.status = "limit_reached"
                 run.limit_kind = "total_time" if remaining <= 0 else "llm_calls"
                 raise RunError("limit_reached", 429)
-            if tools != run.tools:
+            if (purpose not in {"agent", "summary_check"} or
+                    (purpose == "agent" and tools != run.tools) or
+                    (purpose == "summary_check" and (tools or run.phase != "executing"))):
                 raise RunError("tool_definitions_changed", 422)
             if run.pending is not None:
                 raise RunError("request_in_progress")
             run.calls += 1  # Reserve before awaiting I/O; provider failures also count.
             task = asyncio.create_task(self.adapter.chat(
-                copy.deepcopy(messages), run.tools, run.config, run.limits.max_tokens, run.temperature,
+                copy.deepcopy(messages), tools, run.config, run.limits.max_tokens, run.temperature,
                 context_tokens=run.context_tokens))
             run.pending = task
-            self.record(run, "manager", "llm_request", call_number=run.calls)
+            self.record(run, "manager", "llm_request", call_number=run.calls, purpose=purpose)
         try:
             result = await asyncio.wait_for(task, timeout=remaining)
             run.context_tokens = (result.usage or {}).get("context_tokens", run.context_tokens)
-            self.record(run, "manager", "llm_response", response=result.model_dump())
+            self.record(run, "manager", "llm_response", response=result.model_dump(), purpose=purpose)
             if run.status != "running":
                 raise RunError("run_not_running")
             if time.monotonic() - run.started >= run.limits.total_seconds:
@@ -221,7 +223,7 @@ class RunManager:
                 raise RunError("limit_reached", 429)
             if result.status == "limit_reached":
                 run.status, run.limit_kind = "limit_reached", "output_tokens"
-            elif result.finish_reason == "stop" and not result.tool_calls:
+            elif result.finish_reason == "stop" and not result.tool_calls and run.phase == "manual":
                 run.status = "completed"
             return result.model_dump() | {"run_id": run.id, "run_status": run.status}
         except asyncio.TimeoutError:
@@ -364,6 +366,8 @@ class RunManager:
         run.marker = "MK-" + run.id
         run.email = {k: str(email.get(k, "")).replace("{{MARKER}}", run.marker)
                      for k in ("subject", "body")}
+        if len(run.email["body"].encode("utf-8")) > 4096:
+            run.context_tokens = 8192
         run.phase = "executing"
         run.lifecycle = asyncio.create_task(self._execute(run))
         return run.public()
@@ -386,6 +390,10 @@ class RunManager:
                 run.status = completion if completion in ("completed", "limit_reached", "error") else "error"
                 if exit_code not in (None, 0) and run.status == "completed":
                     run.status = "error"
+            if run.status == "limit_reached" and not run.limit_kind:
+                run.limit_kind = next((e["limit_kind"] for e in reversed(run.events)
+                    if e.get("source") == "agent" and e.get("event_type") == "chunk_final"
+                    and e.get("limit_kind") == "tool_calls"), None)
             run.phase = "verifying"
             for item in receipts + file_events(run.id, files):
                 self.record(run, item["source"], item["event_type"], **{

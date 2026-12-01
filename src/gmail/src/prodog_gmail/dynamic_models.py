@@ -31,7 +31,7 @@ def local_url(value, *, docker_host=False):
 
 class DynamicLimits(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    max_calls: int = Field(default=8, ge=1, le=100)
+    max_calls: int = Field(default=32, ge=1, le=2048)
     max_tokens: int = Field(default=2048, ge=1, le=32768)
     total_seconds: int = Field(default=600, ge=1, le=3600)
 

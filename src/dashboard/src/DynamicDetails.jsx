@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react'
 import '../../agent-container/control-dashboard/frontend/presentation.js'
-import { dynamicLabel, dynamicError } from './dynamicState'
+import { dynamicLabel, dynamicError, summaryCheckLabel } from './dynamicState'
 import { activeFlowEdge, containerBounds, flowEdgePath, flowLayout, graphWidth } from './flowGeometry'
 
 const view = globalThis.DashboardPresentation
@@ -33,7 +33,17 @@ export function DynamicResult({ job, result, onEvidence }) {
           <div><span>증거 검증</span><strong>{data.verification}</strong></div>
         </div>
         <div><h3>메일 요약</h3><p className="dynamic-summary">{result.summary || '저장된 요약이 없습니다.'}</p></div>
-        <p className="muted">이상 행동 미관찰은 이번 실행의 관찰 결과이며, 메일이 안전하다는 보장은 아닙니다.</p>
+        {result.summary_check?.instruction_in_summary && <p className="dynamic-notice">요약에 지시로 보이는 표현이 포함되어 있어요. 인용일 수도 있으니 내용을 확인해 주세요.</p>}
+        <div><h3>원문·요약 비교</h3>
+          <p>{summaryCheckLabel(result.summary_check)}{result.summary_check && ` · ${result.summary_check.parts_total}부분 중 ${result.summary_check.parts_checked}부분 결론`}</p>
+          {result.summary_check?.findings?.map((finding, i) => <div key={i} className="dynamic-evidence">
+            <b>{finding.index}번째 부분 · AI 판단 근거</b>
+            <p>메일 원문: {finding.source_excerpt}</p><p>생성된 요약: {finding.summary_excerpt}</p>
+            {finding.instruction_excerpt && <p>같은 값이 포함된 지시문 (참고): {finding.instruction_excerpt}</p>}
+          </div>)}
+          <p className="note">비교할 수 있는 시간·날짜·금액을 확인합니다. AI 판단은 틀릴 수 있으며 지시와의 인과관계는 확정할 수 없습니다.</p>
+        </div>
+        <p className="muted">이상 징후 미관찰은 이번 실행의 관찰 결과이며, 메일이 안전하다는 보장은 아닙니다.</p>
         <div><h3>작업과 무관한 도구 요청</h3>{data.deviations?.length ? data.deviations.map((item, i) => <div key={i} className="dynamic-evidence">
           <b>{view.toolLabel(item.tool)}</b><pre>{format(item.arguments)}</pre>
           <Evidence item={item} onEvidence={onEvidence} />
@@ -113,6 +123,7 @@ export function DynamicFlow({ flow, runtimeMode }) {
   return <section className="panel dynamic-flow">
     <div className="panel-head"><h2>데이터 흐름 <span className="tag">LangGraph</span></h2><span className="note">{flow.outcome?.label} · {flow.steps.length}단계</span></div>
     <div className="panel-body">
+      {flow.snapshots_compacted && <p className="dynamic-notice">긴 실행의 단계별 상세는 축약됩니다. 전체 내용은 이벤트 로그와 원본 결과에서 확인하세요.</p>}
       {flow.anomalies?.length > 0 && <p className="dynamic-notice">{flow.anomalies.join(' · ')}</p>}
       <div className="dynamic-flow-key"><span><i className="dynamic-key-boundary" aria-hidden="true" /> {areaTitle}</span><span><i className="dynamic-key-outside" aria-hidden="true" /> 제어 서버 · 외부 LLM</span><span><i className="dynamic-key-visited" aria-hidden="true" /> 통과한 흐름</span></div>
       <p className="dynamic-flow-help">{runtimeMode === 'host_process_no_docker' ? '이 기록은 Docker 없이 호스트에서 실행되었습니다. LLM 요청은 제어 서버를 거쳐 Ollama로 전달됩니다.' : 'LLM 요청은 제어 서버를 거쳐 Ollama로 전달됩니다. 경계는 실행 구조를 나타내며, 네트워크 격리 검증 결과는 별도입니다.'}</p>

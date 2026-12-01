@@ -24,7 +24,7 @@ stop_local() {
       fi
     elif kill -0 "$pid" 2>/dev/null; then
       unknown=1
-      echo "$label: 소유자를 확인할 수 없는 PID $pid는 그대로 둡니다."
+      echo "$label: 소유자를 확인할 수 없는 PID ${pid}는 그대로 둡니다."
     fi
   done
   for attempt in 1 2 3 4 5; do

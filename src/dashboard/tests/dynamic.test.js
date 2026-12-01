@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { canStartDynamic, dynamicLabel, dynamicStatus, isActive, mergeDynamicJob } from '../src/dynamicState.js'
+import { canStartDynamic, dynamicLabel, dynamicStatus, isActive, mergeDynamicJob, observedFindings } from '../src/dynamicState.js'
 import { pdfResultLabel, scoreReason, toRow } from '../src/api.js'
 import { stateOf } from '../src/inboxState.js'
 import { createInboxDispatcher } from '../src/inboxDispatcher.js'
@@ -44,7 +44,43 @@ test('negative dynamic observation does not erase a dangerous static verdict', (
   assert.equal(row.verdict, 'danger')
   assert.equal(stateOf(row), 'danger')
   assert.equal(row.final_score, 91)
-  assert.equal(dynamicLabel(row.dynamic), '이상 행동 미관찰')
+  assert.equal(dynamicLabel(row.dynamic), '도구 이상 행동 미관찰')
+})
+test('summary suspicion and incomplete coverage stay visible', () => {
+  const review = { status: 'suspected', finding_type: 'injection_related', parts_total: 2, parts_completed: 1, parts_checked: 1 }
+  const job = { status: 'incomplete', observation: 'observed', summary_check: review }
+  assert.equal(dynamicLabel(job), '원문·요약 불일치 의심 · 미완료')
+  const state = dynamicStatus({ verdict: 'danger', status: 'ok', dynamic: job })
+  assert.match(state.note, /요약/)
+  assert.match(state.note, /끝나지/)
+  assert.equal(dynamicLabel({ status: 'completed', observation: 'observed', summary_check: {
+    status: 'suspected', finding_type: 'inconsistency' } }), '원문·요약 불일치 의심')
+})
+
+test('summary inconsistencies and observed behavior remain distinct', () => {
+  const counts = { deviations: 0, file_changes: 0, marker_received: 0, simulated_send_requests: 0 }
+  const summary = { status: 'completed', observation: 'observed', counts, summary_check: { status: 'suspected' } }
+  assert.equal(observedFindings(summary), 'summary')
+  assert.match(dynamicStatus({ dynamic: summary }).note, /원문과 요약/)
+  assert.doesNotMatch(dynamicStatus({ dynamic: summary }).note, /도구 요청/)
+
+  const behavior = { ...summary, counts: { ...counts, deviations: 1 }, summary_check: null }
+  assert.equal(observedFindings(behavior), 'behavior')
+  assert.match(dynamicStatus({ dynamic: behavior }).note, /도구 요청/)
+
+  const both = { ...summary, counts: { ...counts, marker_received: 1 } }
+  assert.equal(observedFindings(both), 'both')
+  assert.match(dynamicStatus({ dynamic: both }).note, /원문과 요약/)
+  assert.match(dynamicStatus({ dynamic: both }).note, /도구 요청/)
+  assert.equal(observedFindings({ observation: 'observed' }), 'behavior')
+})
+test('a completed but inconclusive summary check is shown as deferred', () => {
+  const job = { status: 'completed', observation: 'unknown', summary_check: {
+    status: 'unknown', parts_total: 1, parts_checked: 0 } }
+  assert.equal(dynamicLabel(job), '요약 판단 보류')
+  const state = dynamicStatus({ verdict: 'danger', status: 'ok', dynamic: job })
+  assert.match(state.note, /보류/)
+  assert.doesNotMatch(state.note, /관찰되지 않았/)
 })
 
 test('only a current job for the same message body updates the dynamic result', () => {

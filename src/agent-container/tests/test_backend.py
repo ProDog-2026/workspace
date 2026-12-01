@@ -6,7 +6,7 @@ import pytest
 
 from backend.api import create_dashboard_app
 from backend.llm import ConnectionConfig, LLMAdapter, LLMError
-from backend.runs import RunManager
+from backend.runs import Limits, RunManager
 from backend.worker_api import create_worker_app
 
 TOOLS = [{"type": "function", "function": {"name": "read_email",
@@ -27,6 +27,13 @@ def scenario(test):
     asyncio.run(test())
 
 
+def test_call_limits_accept_large_bounded_budget():
+    assert Limits().max_calls == 32
+    assert Limits(max_calls=2048).max_calls == 2048
+    with pytest.raises(ValueError):
+        Limits(max_calls=2049)
+
+
 def test_normal_and_limit():
     async def test():
         seen = []
@@ -36,7 +43,7 @@ def test_normal_and_limit():
             return response()
         async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as provider:
             manager = RunManager(LLMAdapter(provider))
-            run = manager.create(ConnectionConfig(**CONFIG), TOOLS)
+            run = manager.create(ConnectionConfig(**CONFIG), TOOLS, Limits(max_calls=8))
             async with httpx.AsyncClient(transport=httpx.ASGITransport(
                     app=create_worker_app(manager)), base_url="http://worker") as worker:
                 body = {"run_id": run["run_id"], "messages": MESSAGES, "tools": TOOLS}
@@ -115,6 +122,29 @@ def test_timeout_before_call_and_completed_run():
             with pytest.raises(RunError, match="run_not_running"):
                 await manager.infer(completed["run_id"], completed["execution_token"], MESSAGES, [])
             assert len(seen) == 1
+    scenario(test)
+
+
+def test_launched_mail_can_check_its_summary_without_tools_within_the_same_budget():
+    async def test():
+        seen = []
+        def upstream(request):
+            seen.append(json.loads(request.content))
+            return response("stop")
+        async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as provider:
+            manager = RunManager(LLMAdapter(provider))
+            run = manager.create(ConnectionConfig(**CONFIG), TOOLS)
+            manager.get(run["run_id"]).phase = "executing"
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(
+                    app=create_worker_app(manager)), base_url="http://worker") as worker:
+                headers = {"Authorization": "Bearer " + run["execution_token"]}
+                body = {"run_id": run["run_id"], "messages": MESSAGES, "tools": TOOLS}
+                assert (await worker.post("/llm", json=body, headers=headers)).json()["run_status"] == "running"
+                check = body | {"purpose": "summary_check", "tools": []}
+                assert (await worker.post("/llm", json=check, headers=headers)).status_code == 200
+                assert "tools" not in seen[-1]
+                assert manager.get(run["run_id"]).calls == 2
+                assert (await worker.post("/llm", json=check | {"tools": TOOLS}, headers=headers)).status_code == 422
     scenario(test)
 
 
