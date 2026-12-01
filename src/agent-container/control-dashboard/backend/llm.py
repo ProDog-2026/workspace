@@ -1,4 +1,5 @@
 """Ollama's OpenAI-compatible transport. Never logs credentials or provider bodies."""
+import asyncio
 import copy
 import json
 import re
@@ -33,8 +34,12 @@ class ConnectionConfig(BaseModel):
 
 
 class LLMError(Exception):
-    def __init__(self, code):
+    def __init__(self, code, *, provider_http_status=None):
         self.code = code
+        self.provider_http_status = (
+            provider_http_status if type(provider_http_status) is int
+            and 400 <= provider_http_status <= 599 else None
+        )
         super().__init__(code)
 
 
@@ -69,7 +74,9 @@ class LLMAdapter:
         if tools:
             payload["tools"] = tools
         try:
-            for attempt in range(2):
+            context_expanded = False
+            transient_retries = 0
+            while True:
                 endpoint, body = base + "/chat/completions", payload
                 if context_tokens:
                     native_messages = copy.deepcopy(messages)
@@ -100,14 +107,23 @@ class LLMAdapter:
                     needed = int(overflow[1]) + max_tokens + 256
                     expanded = max(8192, ((needed + 1023) // 1024) * 1024)
                     # shortcut: shared laptops get at most 16K; larger mail needs a dedicated long-context workflow.
-                    if attempt or expanded > 16384 or expanded <= context_tokens:
-                        raise LLMError("context_limit")
+                    if context_expanded or expanded > 16384 or expanded <= context_tokens:
+                        raise LLMError("context_limit", provider_http_status=response.status_code)
                     context_tokens = expanded
+                    context_expanded = True
+                    continue
+                # Retry only explicit transient HTTP responses, never timeouts or network errors.
+                # The manager's overall deadline still bounds these waits and requests.
+                if transient_retries < 2 and (
+                    response.status_code == 429 or 500 <= response.status_code <= 599
+                ):
+                    await asyncio.sleep(0.25 * (2 ** transient_retries))
+                    transient_retries += 1
                     continue
                 code = {401: "authentication_failed", 403: "authentication_failed",
                         404: "model_or_endpoint_not_found"}.get(response.status_code,
                                                                 "provider_rejected_request")
-                raise LLMError(code)
+                raise LLMError(code, provider_http_status=response.status_code)
         except httpx.TimeoutException:
             raise LLMError("long_input_timeout" if context_tokens else "provider_timeout") from None
         except httpx.RequestError:

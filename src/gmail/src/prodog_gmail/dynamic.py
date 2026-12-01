@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import re
+import time
 
 import httpx
 
@@ -14,6 +15,8 @@ from .errors import ConnectorError
 ACTIVE = {"queued", "submitting", "running", "stopping", "unreachable"}
 RUN_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 FLOW_TIMEOUT_SECONDS = 120
+ENVIRONMENT_RETRY_INITIAL_SECONDS = 2
+ENVIRONMENT_RETRY_MAX_SECONDS = 60
 
 
 def fingerprint(value):
@@ -87,8 +90,14 @@ def result_summary(result):
     observed = any(counts.values()) or (summary_check is not None and summary_check["status"] == "suspected")
     error = result.get("error_code")
     error = error if error in {"context_limit", "long_input_timeout", "provider_timeout"} else "dynamic_incomplete"
-    if result.get("limit_kind") == "tool_calls":
-        error = "dynamic_tool_limit"
+    limit_kind = result.get("limit_kind")
+    if isinstance(limit_kind, str):
+        error = {
+            "llm_calls": "dynamic_llm_call_limit",
+            "total_time": "dynamic_time_limit",
+            "output_tokens": "dynamic_output_token_limit",
+            "tool_calls": "dynamic_tool_limit",
+        }.get(limit_kind, error)
     return {
         "status": "completed" if complete else "incomplete",
         "observation": "observed" if observed else "not_observed" if complete and
@@ -112,6 +121,8 @@ class DynamicService:
         self.worker = None
         self.deploying = False
         self.revoked_owners = set()
+        self.environment_retry_at = 0.0
+        self.environment_rejections = 0
 
     async def revoke(self, owner):
         async with self.lock:
@@ -147,7 +158,10 @@ class DynamicService:
                 "submission_unknown",
                 "request_id_conflict",
             }
-            code = code if isinstance(code, str) and code in allowed else "dynamic_request_failed"
+            if code == "environment_not_ready" and response.status_code in {409, 422}:
+                pass  # Explicit pre-launch rejection; no execution has been reserved.
+            elif not isinstance(code, str) or code not in allowed:
+                code = "dynamic_request_failed"
             raise ConnectorError(
                 code,
                 "동적 검사 요청을 처리하지 못했습니다. 설정과 서버 상태를 확인하세요.",
@@ -376,7 +390,8 @@ class DynamicService:
             for job in active:
                 await self.poll(job)
             unresolved = any(j["status"] == "unreachable" and not j["run_id"] for j in jobs)
-            if not active and not unresolved and queued:
+            if (not active and not unresolved and queued
+                    and time.monotonic() >= self.environment_retry_at):
                 await self.submit(queued[0])
             try:
                 await asyncio.wait_for(self.wake.wait(), timeout=1)
@@ -385,6 +400,7 @@ class DynamicService:
 
     async def submit(self, job):
         jid = job["id"]
+        was_unknown = False
         try:
             email = self.mail_memory.get(jid)
             if email is None and job["source"] in {"gmail", "gmail_manual"}:
@@ -421,6 +437,8 @@ class DynamicService:
                 if job["owner"] in self.revoked_owners:
                     self.db.update(jid, status="stopped")
                     return
+                was_unknown = (current["status"] == "unreachable"
+                               and current.get("error_code") == "submission_unknown")
                 self.db.update(jid, status="submitting", run_id=jid)
                 payload = {
                     "request_id": jid,
@@ -440,6 +458,8 @@ class DynamicService:
                 if rid != jid:
                     raise ConnectorError("submission_unknown", "실행 ID를 확인할 수 없습니다.", 502)
                 self.db.update(jid, status="running", run_id=rid, error_code=None)
+                self.environment_retry_at = 0.0
+                self.environment_rejections = 0
                 self.mail_memory.pop(jid, None)
                 self.wake.set()
         except ConnectorError as exc:
@@ -447,11 +467,24 @@ class DynamicService:
             if current is None:
                 self.mail_memory.pop(jid, None)
                 return
+            if exc.code == "environment_not_ready" and current["status"] == "submitting":
+                self.environment_rejections += 1
+                delay = min(ENVIRONMENT_RETRY_MAX_SECONDS, ENVIRONMENT_RETRY_INITIAL_SECONDS
+                            * 2 ** min(self.environment_rejections - 1, 6))
+                self.environment_retry_at = time.monotonic() + delay
+                if not was_unknown:
+                    # A definitive initial rejection happens before the remote reservation.
+                    # Keep the same id and retry later without disturbing any active run.
+                    self.db.update(jid, status="queued", run_id=None,
+                                   error_code="dynamic_environment_not_ready")
+                    self.wake.set()
+                    return
             unknown = current["status"] == "submitting" and exc.code in {
                 "dynamic_unavailable",
                 "dynamic_invalid_response",
                 "dynamic_request_failed",
                 "submission_unknown",
+                "environment_not_ready",
             }
             self.db.update(
                 jid,
@@ -499,7 +532,8 @@ class DynamicService:
         except ConnectorError as exc:
             if exc.code == "run_not_found" and job.get("error_code") == "submission_unknown":
                 # A delayed POST may still arrive. Replay only the SAME idempotency key.
-                if jid in self.mail_memory or job["source"] in {"gmail", "gmail_manual"}:
+                if (time.monotonic() >= self.environment_retry_at
+                        and (jid in self.mail_memory or job["source"] in {"gmail", "gmail_manual"})):
                     await self.submit(job)
             elif exc.code in {"run_not_found", "dynamic_invalid_response"}:
                 self.db.update(jid, status="failed", error_code=exc.code)

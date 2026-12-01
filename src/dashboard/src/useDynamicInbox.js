@@ -5,7 +5,7 @@ import { createInboxDispatcher } from './inboxDispatcher'
 
 const SUBMISSION_ERRORS = {
   static_not_ready: '정적 검사 결과를 확인하지 못했어요.',
-  not_flagged: '동적 검사는 정적 검사에서 의심·위험으로 분류된 메일에 실행해요.',
+  not_flagged: '본문 또는 PDF 정적 검사에서 의심·위험으로 분류된 메일만 동적 검사해요.',
 }
 
 export default function useDynamicInbox(rows, setRows) {
@@ -38,8 +38,8 @@ export default function useDynamicInbox(rows, setRows) {
     updateSubmission(row, false, error, data.job)
   }, [updateSubmission])
 
-  const failed = useCallback((error, row) => {
-    updateSubmission(row, false, error.message)
+  const failed = useCallback((error, row, retrying = false) => {
+    updateSubmission(row, false, retrying ? `${error.message} 자동으로 다시 시도합니다.` : error.message)
   }, [updateSubmission])
 
   const startDynamic = async (row) => {
@@ -58,12 +58,12 @@ export default function useDynamicInbox(rows, setRows) {
 
   useEffect(() => {
     if (!rows || !settings?.settings.auto_submit) return
-    const flagged = rows.filter(canStartDynamic)
-    if (flagged.length && !settings.configured) {
+    const eligible = rows.filter(canStartDynamic)
+    if (eligible.length && !settings.configured) {
       setNotice('의심·위험 메일의 동적 검사를 시작하려면 모델 설정을 저장하세요.')
       return
     }
-    dispatcher.current?.add(flagged)
+    dispatcher.current?.add(eligible)
   }, [rows, settings])
 
   const activeIds = (rows ?? []).filter((r) => isActive(r.dynamic)).map((r) => r.dynamic.id).join(',')

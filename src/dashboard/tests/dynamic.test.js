@@ -1,9 +1,21 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { canStartDynamic, dynamicLabel, dynamicStatus, isActive, mergeDynamicJob, observedFindings } from '../src/dynamicState.js'
-import { pdfResultLabel, scoreReason, toRow } from '../src/api.js'
+import { canStartDynamic, dynamicError, dynamicLabel, dynamicStatus, eligible, isActive, mergeDynamicJob, observedFindings } from '../src/dynamicState.js'
+import { dynamic, pdfResultLabel, scoreReason, toRow, UNREACHABLE } from '../src/api.js'
 import { stateOf } from '../src/inboxState.js'
 import { createInboxDispatcher } from '../src/inboxDispatcher.js'
+
+test('dynamic limit errors explain the matching setting and retry action', () => {
+  assert.match(dynamicError('dynamic_llm_call_limit'), /최대.*호출.*다시 검사/)
+  assert.match(dynamicError('dynamic_time_limit'), /전체.*시간.*다시 검사/)
+  assert.match(dynamicError('dynamic_output_token_limit'), /응답.*토큰.*다시 검사/)
+  assert.match(dynamicError('dynamic_tool_limit'), /도구.*제한/)
+  assert.match(dynamicError('dynamic_incomplete', 'llm_calls'), /최대.*호출.*다시 검사/)
+  assert.match(dynamicError('dynamic_incomplete', 'output_tokens'), /응답.*토큰.*다시 검사/)
+  assert.match(dynamicError('dynamic_incomplete', 'total_time'), /전체.*시간.*다시 검사/)
+  assert.match(dynamicError('dynamic_incomplete', 'unknown'), /시간·호출 한도/)
+  assert.match(dynamicError('dynamic_environment_not_ready'), /자동으로 다시 시도/)
+})
 
 test('a suspicious mail is displayed as danger as soon as dynamic evidence is observed', () => {
   const message = { id: 'mail', body_hash: 'hash', warnings: [], attachments: [],
@@ -24,7 +36,7 @@ test('a suspicious mail is displayed as danger as soon as dynamic evidence is ob
 
   assert.equal(stateOf({ ...row, dynamic: { status: 'completed', observation: 'not_observed' } }), 'suspicious')
   assert.equal(stateOf({ ...row, dynamic: { status: 'incomplete', observation: 'unknown' } }), 'suspicious')
-  assert.equal(stateOf({ ...row, verdict: 'safe', dynamic: { observation: 'observed' } }), 'safe')
+  assert.equal(stateOf({ ...row, verdict: 'safe', dynamic: { observation: 'observed' } }), 'danger')
 })
 
 test('a late handoff response cannot replace a newer or different mail result', () => {
@@ -142,13 +154,24 @@ test('incomplete execution is not described as an all-clear', () => {
   assert.equal(isActive({ status: 'unreachable' }), true)
   assert.equal(isActive({ status: 'completed' }), false)
 })
-test('linked dynamic checks require a successful suspicious or danger result', () => {
+test('linked dynamic checks require a flagged body or PDF', () => {
   const row = { verdict: 'suspicious', status: 'ok', pending: false }
   assert.equal(canStartDynamic(row), true)
   assert.equal(canStartDynamic({ ...row, verdict: 'safe' }), false)
   assert.equal(canStartDynamic({ ...row, verdict: 'danger' }), true)
+  assert.equal(canStartDynamic({ ...row, verdict: 'safe', pdf_results: [{ status: 'ok', verdict: 'danger' }] }), true)
+  assert.equal(canStartDynamic({ ...row, verdict: 'safe', pdf_results: [{ status: 'ok', verdict: 'suspicious' }] }), true)
+  assert.equal(canStartDynamic({ ...row, verdict: 'safe', pdf_results: [{ status: 'failed', verdict: 'danger' }] }), false)
   assert.equal(canStartDynamic({ ...row, status: 'failed' }), false)
   assert.equal(canStartDynamic({ ...row, pending: true }), false)
+})
+
+test('raw mail eligibility includes flagged PDF but excludes failed scans and safe mail', () => {
+  const detection = { status: 'ok', verdict: 'safe', pdf_results: [{ status: 'ok', verdict: 'danger' }] }
+  assert.equal(eligible({ detection }), true)
+  assert.equal(eligible({ detection: { ...detection, status: 'failed' } }), false)
+  assert.equal(eligible({ detection: { ...detection, pdf_results: [{ status: 'failed', verdict: 'danger' }] } }), false)
+  assert.equal(eligible({ detection: { ...detection, pdf_results: [] } }), false)
 })
 
 test('inbox updates during submission do not drop later mails or duplicate the first', async () => {
@@ -172,7 +195,7 @@ test('inbox updates during submission do not drop later mails or duplicate the f
 test('mail detail separates not run, running, failed and never reads as safe', () => {
   const row = (verdict, dynamic = null) => ({ verdict, pending: false, status: 'ok', dynamic })
   assert.equal(dynamicStatus(row('safe')).phase, 'none')
-  assert.match(dynamicStatus(row('safe')).note, /본문 정적 검사에서 판정이 끝났어요/)
+  assert.match(dynamicStatus(row('safe')).note, /정적 검사/)
   assert.match(dynamicStatus(row('danger')).note, /아직 실행하지 않았어요/)
   assert.match(dynamicStatus(row('suspicious')).note, /아직 실행하지 않았어요/)
   assert.match(dynamicStatus({ ...row('danger'), status: 'failed' }).note, /1차 검사 결과가 없어/)
@@ -202,4 +225,114 @@ test('score reason explains the verdict with the model thresholds', () => {
   assert.equal(scoreReason(row('safe', 0.046)), '정적 4.6% · 의심 기준 5% 미만이라 정상이에요.')
   assert.match(scoreReason(row('suspicious', 0.08, { status: 'completed', observation: 'not_observed' })), /동적 검사 미관찰은 이 판정을 바꾸지 않아요/)
   assert.equal(scoreReason(toRow({ ...base, detection: null })), null)
+})
+
+test('safe mails are not eligible for dynamic inspection and static failures are not', () => {
+  assert.equal(canStartDynamic({ verdict: 'safe', pending: false, status: 'ok' }), false)
+  assert.equal(canStartDynamic({ verdict: 'safe', pending: false, status: 'incomplete' }), false)
+  assert.equal(canStartDynamic({ verdict: null, pending: false, status: 'failed' }), false)
+})
+
+test('PDF risks and observed dynamic behavior are visible even with a safe body', () => {
+  const row = toRow({ id: 'mail', body_hash: 'hash', warnings: [],
+    attachments: [{ filename: 'input.pdf', pdf_status: 'parsed' }],
+    detection: { status: 'ok', verdict: 'safe', static_score: 1,
+      pdf_results: [{ attachment_index: 0, status: 'ok', verdict: 'danger', static_score: 90 }] } })
+  assert.equal(row.verdict, 'safe')
+  assert.equal(stateOf(row), 'danger')
+  assert.equal(stateOf({ ...row, pdf_results: [], dynamic: { status: 'completed', observation: 'observed' } }), 'danger')
+})
+
+test('failed dynamic inspection is not presented as a completed safe result', () => {
+  const row = { pending: false, verdict: 'safe', status: 'ok', pdf_results: [] }
+  assert.equal(stateOf({ ...row, dynamic: { status: 'failed', observation: 'unknown' } }), 'failed')
+  assert.equal(stateOf({ ...row, dynamic: { status: 'incomplete', observation: 'unknown' } }), 'incomplete')
+  assert.equal(stateOf({ ...row, dynamicSubmitError: 'unavailable' }), 'failed')
+})
+
+test('a safe static result is final without a dynamic inspection', () => {
+  const row = toRow({ id: 'mail', body_hash: 'hash', warnings: [], attachments: [],
+    detection: { status: 'ok', verdict: 'safe', static_score: 2 } })
+  assert.equal(stateOf(row), 'safe')
+  assert.equal(stateOf({ ...row, dynamic: { status: 'running' } }), 'pending')
+  assert.equal(stateOf({ ...row, dynamic: { status: 'completed', observation: 'unknown' } }), 'incomplete')
+  assert.equal(stateOf({ ...row, dynamic: { status: 'completed', observation: 'not_observed' } }), 'safe')
+  assert.equal(row.verdict, 'safe')
+  assert.notEqual(dynamicStatus({ ...row, dynamic: { status: 'completed', observation: 'unknown' } }).phase, 'done')
+})
+
+test('transient queue, rate limit and network failures retry without blocking other mail', async () => {
+  const calls = [], delivered = []
+  const counts = new Map()
+  let resolveDone
+  const done = new Promise((resolve) => { resolveDone = resolve })
+  const queue = createInboxDispatcher(async (row) => {
+    calls.push(row.id)
+    const n = (counts.get(row.id) ?? 0) + 1
+    counts.set(row.id, n)
+    if (row.error && n === 1) throw Object.assign(new Error('temporary'), { code: row.error })
+    return { job: { id: row.id } }
+  }, (row) => { delivered.push(row.id); if (delivered.length === 4) resolveDone() }, () => {}, { retryDelay: () => 10 })
+  queue.add([{ id: 'a', error: 'dynamic_queue_full' }, { id: 'b', error: 'rate_limited' },
+    { id: 'c', error: 'server_unreachable' }, { id: 'd' }])
+  await done
+  queue.close()
+  assert.deepEqual(calls.slice(0, 4), ['a', 'b', 'c', 'd'])
+  assert.deepEqual([...delivered].sort(), ['a', 'b', 'c', 'd'])
+  assert.equal(counts.get('a'), 2)
+  assert.equal(counts.get('b'), 2)
+  assert.equal(counts.get('c'), 2)
+})
+
+test('permanent failure is reported once and closing cancels delayed retries', async () => {
+  const calls = [], errors = []
+  const queue = createInboxDispatcher(async (row) => {
+    calls.push(row.id)
+    throw Object.assign(new Error('failure'), { code: row.code })
+  }, () => {}, (error, row) => errors.push(row.id), { retryDelay: () => 20 })
+  queue.add([{ id: 'permanent', code: 'dynamic_not_configured' }, { id: 'retry', code: 'dynamic_queue_full' }])
+  await queue.finished()
+  queue.close()
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.deepEqual(calls, ['permanent', 'retry'])
+  assert.deepEqual(errors, ['permanent', 'retry'])
+})
+
+test('permanent submission errors are not automatically retried', async () => {
+  let attempts = 0, errors = 0
+  const queue = createInboxDispatcher(async () => {
+    attempts++
+    throw Object.assign(new Error('bad model'), { code: 'dynamic_not_configured', status: 422 })
+  }, () => {}, () => { errors++ }, { retryDelay: () => 5 })
+  queue.add([{ id: 'mail' }])
+  await queue.finished()
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  queue.close()
+  assert.equal(attempts, 1)
+  assert.equal(errors, 1)
+})
+
+test('transient retries continue with increasing delay and duplicate adds do not duplicate work', async () => {
+  let attempts = 0, resolveDone
+  const delays = []
+  const done = new Promise((resolve) => { resolveDone = resolve })
+  const queue = createInboxDispatcher(async () => {
+    attempts++
+    if (attempts < 4) throw Object.assign(new Error('full'), { code: 'dynamic_queue_full' })
+    return { job: { id: 'job' } }
+  }, () => resolveDone(), () => {}, { retryDelay: (attempt) => { delays.push(attempt); return 1 } })
+  const row = { id: 'mail', body_hash: 'hash' }
+  queue.add([row])
+  queue.add([row])
+  await done
+  queue.close()
+  assert.equal(attempts, 4)
+  assert.deepEqual(delays, [1, 2, 3])
+})
+
+test('network failures retain a retryable error code for dynamic submission', async (t) => {
+  const original = globalThis.fetch
+  t.after(() => { globalThis.fetch = original })
+  globalThis.fetch = async () => { throw new TypeError('network unavailable') }
+  await assert.rejects(dynamic('/jobs'), { code: UNREACHABLE })
 })

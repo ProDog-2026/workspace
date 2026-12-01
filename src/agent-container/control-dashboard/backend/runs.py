@@ -245,8 +245,10 @@ class RunManager:
                 raise RunError("run_stopped") from None
             run.status = "timeout" if exc.code in ("provider_timeout", "long_input_timeout") else "error"
             run.error_code = exc.code
-            self.record(run, "manager", "llm_response", response={
-                "status": "error", "error": exc.code, "tool_calls": []})
+            response = {"status": "error", "error": exc.code, "tool_calls": []}
+            if type(exc.provider_http_status) is int and 400 <= exc.provider_http_status <= 599:
+                response["provider_http_status"] = exc.provider_http_status
+            self.record(run, "manager", "llm_response", response=response)
             raise
         finally:
             async with run.lock:

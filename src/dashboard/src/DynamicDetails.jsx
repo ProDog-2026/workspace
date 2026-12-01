@@ -21,11 +21,11 @@ export function DynamicResult({ job, result, onEvidence }) {
   return <section className="panel">
     <div className="panel-head"><h2>분석 결과</h2><span className={`dynamic-badge ${job.observation === 'observed' ? 'alert' : ''}`}>{dynamicLabel(job)}</span></div>
     <div className="panel-body dynamic-stack">
-      {job.static_detection && <p className="dynamic-notice">1차 판정{job.static_detection.source === 'pdf' ? ' (PDF)' : ''} · <b>{job.static_detection.verdict === 'danger' ? '위험' : '의심'}</b> · {job.static_detection.static_score}점</p>}
+      {job.static_detection && <p className="dynamic-notice">1차 판정{job.static_detection.source === 'pdf' ? ' (PDF)' : ''} · <b>{({ danger: '위험', suspicious: '의심', safe: '정상' }[job.static_detection.verdict] ?? '판정 없음')}</b> · {job.static_detection.static_score}점</p>}
       {job.source === 'gmail_manual' && <p className="dynamic-notice">사용자가 선택한 메일의 수동 검사입니다. 1차 분류는 수행하지 않았습니다.</p>}
       {pdfCount > 0 && <p className="note">PDF 첨부파일 {pdfCount}개에서 추출한 텍스트를 검사 입력에 포함했어요.</p>}
       {limits.length > 0 && <p className="dynamic-notice">일부만 검사 · {limits.join(' · ')}</p>}
-      {job.error_code && <p role="status" className="dynamic-notice">{dynamicError(job.error_code)}</p>}
+      {job.error_code && <p role="status" className="dynamic-notice">{dynamicError(job.error_code, result?.limit_kind)}</p>}
       {!data ? <p className="muted">검사가 끝나면 요약과 확인된 증거가 여기에 표시됩니다.</p> : <>
         <div className="dynamic-metrics">
           <div><span>실행 상태</span><strong>{data.status}</strong></div>
