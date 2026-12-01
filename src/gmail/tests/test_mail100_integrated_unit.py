@@ -1,6 +1,15 @@
 import base64
 
-from test_mail100_integrated import load_demo_messages, requires_recovery
+from test_mail100_integrated import attachment_counts, load_demo_messages, requires_recovery
+
+
+def test_attachment_counts_record_parsed_and_excluded_pdfs():
+    counts = attachment_counts({"attachments": [
+        {"filename": "one.pdf", "pdf_status": "parsed"},
+        {"filename": "two.pdf", "pdf_status": "encrypted"},
+        {"filename": "other.txt"},
+    ]})
+    assert counts == {"attachments_count": 3, "pdf_parsed_count": 1, "pdf_unread_count": 1}
 
 
 def test_missing_mail_is_recorded_without_blocking_other_inputs(tmp_path):

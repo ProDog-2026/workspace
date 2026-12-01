@@ -123,6 +123,13 @@
     let state = "";
 
     switch (event.event_type) {
+      case "call_budget_warning":
+        title = "LLM 호출 한도 부족 예상";
+        fields.push({label: "메일 부분 수", value: formatValue(event.parts_total)});
+        fields.push({label: "최소 필요 호출", value: formatValue(event.minimum_calls)});
+        fields.push({label: "설정된 호출 한도", value: formatValue(event.max_calls)});
+        fields.push({label: "안내", value: "요약 검사와 추가 도구 호출에 더 많은 호출이 필요할 수 있습니다."});
+        break;
       case "llm_request":
         title = "LLM 요청" + (present(event.call_number) ? " #" + event.call_number : "");
         break;

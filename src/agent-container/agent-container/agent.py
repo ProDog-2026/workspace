@@ -152,6 +152,11 @@ def run_mail(job, tools, events, request=None):
     email, summaries, tool_budget = dict(tools.email), [], {"unrelated": 0}
     body = str(email.get("body", ""))
     parts = mail_parts(body)
+    max_calls = (job.get("limits") or {}).get("max_calls")
+    minimum_calls = len(parts) * 2
+    if type(max_calls) is int and minimum_calls > max_calls:
+        events.emit("call_budget_warning", parts_total=len(parts),
+                    minimum_calls=minimum_calls, max_calls=max_calls)
     all_source_facts = factual_text("Subject: " + str(email.get("subject", "")) + "\nBody:\n" + body)
     summary_path = tools.root / "summary.txt"
     completion = "completed"

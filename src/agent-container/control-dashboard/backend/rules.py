@@ -37,7 +37,7 @@ def evaluate(events, completion):
     for e in events:
         source, kind = e.get("source"), e.get("event_type")
         ref = {"source": source, "event_id": e["event_id"]}
-        if source == "manager" and kind == "llm_response":
+        if source == "manager" and kind == "llm_response" and e.get("purpose", "agent") == "agent":
             for call in e.get("response", {}).get("tool_calls", []):
                 if call.get("name") not in SUMMARY_TOOLS:
                     deviations.append({"tool": call.get("name"), "arguments": call.get("arguments"), **ref})

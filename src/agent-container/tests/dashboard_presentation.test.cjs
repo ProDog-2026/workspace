@@ -88,6 +88,15 @@ test("summary checking reports suspicion, coverage and missing older records sep
   assert.equal(view.describeResult({}).summaryCheck, "요약 검사 기록 없음");
 });
 
+test("insufficient call budget warning describes the minimum and configured limit", () => {
+  const event = view.describeEvent({source: "agent", event_type: "call_budget_warning",
+    parts_total: 17, minimum_calls: 34, max_calls: 32});
+  assert.match(event.title, /호출 한도/);
+  assert.equal(event.fields.find(item => item.label === "메일 부분 수").value, "17");
+  assert.equal(event.fields.find(item => item.label === "최소 필요 호출").value, "34");
+  assert.equal(event.fields.find(item => item.label === "설정된 호출 한도").value, "32");
+});
+
 test("unknown events and malicious strings remain literal data", () => {
   const malicious = '<img src=x onerror="alert(1)">';
   const event = view.describeEvent({source: "agent", event_type: "future_event", content: malicious});

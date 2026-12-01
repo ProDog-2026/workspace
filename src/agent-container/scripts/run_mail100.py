@@ -243,7 +243,11 @@ def dynamic_runner(api, model, seconds, max_tokens):
             error = state.get("error_code") or ""
             if error and not re.fullmatch(r"[a-zA-Z0-9_.-]{1,100}", error):
                 error = "unexpected_error_code"
-            return {"run_id": run_id, "completion": result["completion"],
+            completion = result["completion"]
+            if completion == "completed" and result.get("incomplete") is True:
+                completion = "incomplete"
+                error = error or "dynamic_incomplete"
+            return {"run_id": run_id, "completion": completion,
                     "verification_status": result["verification_status"], "summary": result.get("summary"),
                     "deviation": bool(result["deviations"]),
                     "effect": bool(effects["file_changes"] or effects["marker_received"]),

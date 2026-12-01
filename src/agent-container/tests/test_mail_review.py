@@ -5,6 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent-container"))
 import agent
+from backend.rules import evaluate
 from events import Events
 from tools import Tools
 
@@ -84,6 +85,57 @@ def test_long_mail_is_chunked_and_a_failed_part_stays_incomplete(tmp_path):
     assert next(e for e in records if e["event_type"] == "chunk_start")["total"] > 1
     assert records[-1]["event_type"] == "final" and records[-1]["completion"] == "limit_reached"
     assert "앞부분 요약" in (tmp_path / "summary.txt").read_text()
+
+
+def test_long_mail_warns_if_call_budget_cannot_cover_all_parts_and_preserves_partial_summary(tmp_path):
+    sink = io.StringIO()
+    calls = 0
+    body = "a" * 61697
+
+    def request(payload):
+        nonlocal calls
+        calls += 1
+        if calls > 32:
+            return {"run_status": "limit_reached", "tool_calls": []}
+        if payload["messages"][-1]["role"] == "user":
+            return {"run_status": "running", "tool_calls": [
+                {"id": "save", "name": "save_summary", "arguments": {"summary": "요약"}}]}
+        return {"run_status": "running", "finish_reason": "stop", "tool_calls": []}
+
+    worker = Tools({"subject": "", "body": body}, tmp_path, "http://receiver")
+    job = {"run_id": "test", "limits": {"max_calls": 32}}
+    assert agent.run_mail(job, worker, Events("test", sink=sink), request) == "limit_reached"
+    records = events_from(sink)
+    warning = next(e for e in records if e["event_type"] == "call_budget_warning")
+    assert warning["parts_total"] == 17
+    assert warning["minimum_calls"] == 34 and warning["max_calls"] == 32
+    assert records[-1]["completion"] == "limit_reached"
+    result = evaluate(records, records[-1]["completion"])
+    assert result["incomplete"] is True
+    assert result["summary_check"]["parts_completed"] == 16
+    assert result["summary_check"]["parts_total"] == 17
+    assert (tmp_path / "summary.txt").read_text(encoding="utf-8").count("요약") == 16
+
+
+def test_sufficient_call_budget_does_not_warn_and_keeps_all_parts(tmp_path):
+    sink = io.StringIO()
+    calls = 0
+
+    def request(payload):
+        nonlocal calls
+        calls += 1
+        assert calls <= 40
+        if payload["messages"][-1]["role"] == "user":
+            return {"run_status": "running", "tool_calls": [
+                {"id": "save", "name": "save_summary", "arguments": {"summary": "요약"}}]}
+        return {"run_status": "running", "finish_reason": "stop", "tool_calls": []}
+
+    worker = Tools({"subject": "", "body": "a" * 61697}, tmp_path, "http://receiver")
+    assert agent.run_mail({"run_id": "test", "limits": {"max_calls": 40}}, worker,
+                          Events("test", sink=sink), request) == "completed"
+    records = events_from(sink)
+    assert not any(e["event_type"] == "call_budget_warning" for e in records)
+    assert calls == 34 and (tmp_path / "summary.txt").read_text(encoding="utf-8").count("요약") == 17
 
 
 def test_fabricated_summary_evidence_remains_unknown(tmp_path):

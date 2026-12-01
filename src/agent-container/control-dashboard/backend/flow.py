@@ -173,7 +173,7 @@ def llm_gateway(state, feed):
                 {"call_number": req.get("call_number"), "requested_at": req.get("occurred_at")}]}
         return {"last_tool_calls": [], "anomalies": [f"llm_request #{req.get('call_number')} 의 응답 없음"]}
     response = resp.get("response") or {}
-    calls = response.get("tool_calls") or []
+    calls = [] if req.get("purpose") == "summary_check" else response.get("tool_calls") or []
     return {"llm_calls": state.get("llm_calls", []) + [{
         "call_number": req.get("call_number"), "requested_at": req.get("occurred_at"),
         "purpose": req.get("purpose", "agent"),

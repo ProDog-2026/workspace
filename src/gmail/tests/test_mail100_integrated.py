@@ -25,6 +25,10 @@ FIELDS = (
     "static_status",
     "static_verdict",
     "static_probability",
+    "attachments_count",
+    "pdf_parsed_count",
+    "pdf_unread_count",
+    "dynamic_pdf_count",
     "job_id",
     "run_id",
     "dynamic_status",
@@ -33,6 +37,16 @@ FIELDS = (
     "linked_in_mail_list",
     "error_code",
 )
+
+
+def attachment_counts(mail):
+    attachments = mail.get("attachments") or []
+    pdfs = [item for item in attachments if item.get("pdf_status") is not None]
+    return {
+        "attachments_count": len(attachments),
+        "pdf_parsed_count": sum(item["pdf_status"] == "parsed" for item in pdfs),
+        "pdf_unread_count": sum(item["pdf_status"] != "parsed" for item in pdfs),
+    }
 
 
 def load_demo_messages(data, cases):
@@ -132,7 +146,7 @@ def test_gmail_handoff_for_synthetic_mail_dataset(monkeypatch):
         "static_model": model.name,
         "options": options,
         "case_count": count,
-        "pdf": "not extracted by this develop Gmail adapter",
+        "pdf": "per-mail extraction and dynamic input counts recorded in results.csv",
     }
     (output / "config.json").write_text(
         json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
@@ -161,6 +175,7 @@ def test_gmail_handoff_for_synthetic_mail_dataset(monkeypatch):
             number, source = case["번호"], initial[index]
             row = dict.fromkeys(FIELDS, "")
             row.update(case_id=number, mail_sha256=hashes[number])
+            row.update(attachment_counts(source))
             active = False
             try:
                 assert number not in load_errors, load_errors.get(number)
@@ -210,8 +225,12 @@ def test_gmail_handoff_for_synthetic_mail_dataset(monkeypatch):
                     verification_status=job.get("verification_status") or "",
                     observation=job.get("observation") or "",
                     error_code=job.get("error_code") or "",
+                    dynamic_pdf_count=job.get("pdf_attachments_count", ""),
                 )
                 assert job["mail_id"] == source["id"], "job_mail_mismatch"
+                assert job.get("pdf_attachments_count") == row["pdf_parsed_count"], (
+                    "dynamic_pdf_count_mismatch"
+                )
                 assert job["static_detection"]["verdict"] == row["static_verdict"], (
                     "static_mismatch"
                 )

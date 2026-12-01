@@ -23,8 +23,8 @@ CSV의 숨겨진 지시 문구가 추출됐다. 실제 사용자 메일이나 �
 정리했다. [메일별 결과](../../src/agent-container/reports/issue89-gmail-integrated-results.csv),
 [실행 설정](../../src/agent-container/reports/issue89-gmail-integrated-config.json).
 
-Google 계정 대신 합성 데모 메일함을 사용했고 앱의 HTTP 경로를 검증했다. 정적 검사에는
-`prompt_injection.joblib`, 동적 검사에는 `qwen3:4b-instruct`를 사용했다. 이 브랜치의 앱 경로는
+Google 계정 대신 합성 데모 메일함을 사용했고 당시 앱의 HTTP 경로를 검증했다. 정적 검사에는
+`prompt_injection.joblib`, 동적 검사에는 `qwen3:4b-instruct`를 사용했다. 당시 앱 경로는
 메일 본문을 검사한다. PDF 텍스트를 포함한 별도의 직접 실행 결과는 아래에 기록했다.
 100건을 실행한 뒤 파일 누락과 실행 상태 불명 처리 및 중간 저장을 보강했다.
 
@@ -56,10 +56,14 @@ Google 계정 대신 합성 데모 메일함을 사용했고 앱의 HTTP 경로�
   모든 메일을 실행했다.
 - 한 건 연결 확인: 001번 메일을 격리된 Gmail 데모 앱에 넣고 실제 정적 모델과 로컬 동적 실행기를
   연결했다. 메일 목록과 작업에서 같은 메일의 `danger` 판정과 완료된 동적 결과가 연결되는 것을
-  확인했다. 현 `develop`의 Gmail 경로는 PDF를 동적 검사에 전달하지 않으므로 이 확인은 본문 경로다.
+  확인했다. 당시 Gmail 경로는 PDF를 동적 검사에 전달하지 않았으므로 이 확인은 본문 경로다.
 - 결과의 각 행은 정적·동적 검사를 같은 메일 번호에 연결한다. 이 일괄 실험은 제어 API 직접
-  제출이므로 Gmail 받은편지함에서 100건을 자동 전달하는 흐름을 검증한 것은 아니다. PDF 연동은
-  별도 PR #92에서 진행 중이다.
+  제출이므로 Gmail 받은편지함에서 100건을 자동 전달하는 흐름을 검증한 것은 아니다. 이후 PDF 연동은
+  PR #92에서 병합됐다.
+
+PR #92 병합 후 첨부파일을 포함한 Gmail 경로 100건 재실행 결과는 TBD다. 갱신된 실험 스크립트는
+메일별 전체 첨부 수, PDF 추출 성공·미처리 수와 동적 검사에 전달된 PDF 수를 기록한다. 위 결과는
+당시 실행 기록이며 새 환경의 검증 결과로 재해석하지 않는다.
 
 모델 해시, 데이터 ZIP과 CSV 해시, 입력 전체 해시, 사용 설정 및 실행 중 사용한 스크립트 해시는
 [`issue89-mail100-config.json`](../../src/agent-container/reports/issue89-mail100-config.json)에 있다.

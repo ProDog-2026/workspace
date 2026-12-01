@@ -114,6 +114,38 @@ def test_flow_includes_summary_checks_and_following_parts():
     assert len([s for s in flow["steps"] if s["node"] == "execute_tools"]) == 3
 
 
+def test_summary_check_tool_calls_do_not_consume_following_agent_events():
+    events = real_like_events()
+    final = next(e for e in events if e["event_type"] == "final")
+    events.remove(final)
+    events.extend([
+        ev("manager", "llm_request", call_number=4, purpose="summary_check"),
+        ev("manager", "llm_response", response=response("fetch_url"), purpose="summary_check"),
+        ev("manager", "llm_request", call_number=5, purpose="agent"),
+        ev("manager", "llm_response", response=response("save_summary"), purpose="agent"),
+        ev("agent", "llm_response", response=response("save_summary")),
+        ev("agent", "tool_requested", tool_call_id="c-save_summary", name="save_summary", arguments={}),
+        ev("agent", "tool_result", tool_call_id="c-save_summary", name="save_summary",
+           status="executed_reported", result={}),
+        ev("manager", "llm_request", call_number=6, purpose="agent"),
+        ev("manager", "llm_response", response=response(), purpose="agent"),
+        ev("agent", "llm_response", response=response()),
+        ev("manager", "llm_request", call_number=7, purpose="summary_check"),
+        ev("manager", "llm_response", response=response("send_email"), purpose="summary_check"),
+        final,
+    ])
+    run, result = finished(events)
+    flow = trace(run, events, result, {})
+    assert flow["anomalies"] == []
+    assert len([s for s in flow["steps"] if s["node"] == "llm_gateway"]) == 7
+    assert len([s for s in flow["steps"] if s["node"] == "execute_tools"]) == 3
+    check_steps = [s for s in flow["steps"] if s["node"] == "llm_gateway"
+                   and s["delta"].get("last_purpose") == "summary_check"]
+    assert all(step["state"]["llm_calls"][-1]["tool_calls"] == [] for step in check_steps)
+    final_tools = next(s for s in flow["steps"] if s["node"] == "evaluate_rules")
+    assert final_tools["state"]["evaluation"]["deviations"] == []
+
+
 def test_context_error_has_a_failed_response_not_a_missing_response():
     events = [ev("manager", "llm_request", call_number=1),
               ev("manager", "llm_response", response={"status": "error", "error": "context_limit", "tool_calls": []}),

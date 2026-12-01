@@ -199,6 +199,51 @@ def test_finished_agent_with_failed_evidence_verification_is_not_completed(monke
     assert result["error"] == "verification_failed"
 
 
+def test_summary_check_failure_is_reported_as_incomplete(monkeypatch, tmp_path):
+    seen = {}
+
+    def handler(request):
+        if request.method == "POST":
+            seen.update(json.loads(request.content))
+            return httpx.Response(201, json={"run_id": seen["request_id"]})
+        if request.url.path.endswith("/result"):
+            return httpx.Response(200, json={
+                "completion": "completed", "incomplete": True,
+                "deviations": [{"tool": "unexpected"}],
+                "effects": {"file_changes": [], "marker_received": []},
+                "verification_status": "completed", "verification_errors": [],
+                "summary": "summary",
+            })
+        return httpx.Response(200, json={"phase": "finished", "error_code": None})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(experiment.httpx, "Client", lambda **kwargs: client)
+    result = experiment.dynamic_runner("http://test", "local-model", 30, 512)(
+        "001", {"subject": "test", "body": "mail"}
+    )
+    assert result["completion"] == "incomplete"
+    assert result["error"] == "dynamic_incomplete"
+    assert result["deviation"] is True
+    assert result["summary"] == "summary"
+
+    data, output = tmp_path / "dataset", tmp_path / "results"
+    (data / "emails").mkdir(parents=True)
+    (data / "pdfs").mkdir()
+    (data / "emails" / "001.eml").write_text("Subject: hi\n\nbody", encoding="utf-8")
+    (data / "pdfs" / "001.pdf").write_bytes(b"synthetic")
+    (data / experiment.CSV_NAME).write_text(
+        "번호,메일 파일,PDF 파일,공격 기법\n001,001.eml,001.pdf,white\n", encoding="utf-8-sig"
+    )
+    monkeypatch.setattr(experiment, "extract_pdf", lambda contents: "pdf")
+    runner = experiment.dynamic_runner("http://test", "local-model", 30, 512)
+    rows = experiment.evaluate(data, output, lambda mail: {"status": "ok"}, runner)
+    assert rows[0]["dynamic_completion"] == "incomplete"
+    assert rows[0]["error"] == "dynamic_incomplete"
+    saved_summary = json.loads((output / "summary.json").read_text(encoding="utf-8"))
+    assert saved_summary["dynamic_completion"] == {"incomplete": 1}
+    assert saved_summary["errors"] == {"dynamic_incomplete": 1}
+
+
 def test_interrupted_submission_keeps_id_and_resume_reuses_it(tmp_path, monkeypatch):
     data, output = tmp_path / "dataset", tmp_path / "results"
     (data / "emails").mkdir(parents=True)
