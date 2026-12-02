@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { canStartDynamic, dynamicError, dynamicLabel, dynamicStatus, eligible, isActive, mergeDynamicJob, observedFindings } from '../src/dynamicState.js'
+import { canStartDynamic, dynamicError, dynamicLabel, dynamicStatus, eligible, isActive, mergeDynamicJob, observedFindings, summaryCheckDetail } from '../src/dynamicState.js'
 import { dynamic, pdfResultLabel, scoreReason, toRow, UNREACHABLE } from '../src/api.js'
 import { stateOf } from '../src/inboxState.js'
 import { createInboxDispatcher } from '../src/inboxDispatcher.js'
@@ -93,6 +93,13 @@ test('a completed but inconclusive summary check is shown as deferred', () => {
   const state = dynamicStatus({ verdict: 'danger', status: 'ok', dynamic: job })
   assert.match(state.note, /보류/)
   assert.doesNotMatch(state.note, /관찰되지 않았/)
+})
+
+test('summary coverage explains how many parts could be checked', () => {
+  assert.equal(summaryCheckDetail({status: 'unknown', parts_total: 2, parts_checked: 0}),
+    '요약 내용을 판단하기 어려워요. 2개 부분 중 확인된 부분이 없어요.')
+  assert.equal(summaryCheckDetail({status: 'not_observed', parts_total: 3, parts_checked: 2}),
+    '확인한 내용에서 차이가 발견되지 않았어요. 3개 부분 중 2개 부분을 확인했어요.')
 })
 
 test('only a current job for the same message body updates the dynamic result', () => {

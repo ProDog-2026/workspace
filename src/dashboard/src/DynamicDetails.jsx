@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react'
 import '../../agent-container/control-dashboard/frontend/presentation.js'
-import { dynamicLabel, dynamicError, summaryCheckLabel } from './dynamicState'
+import { dynamicLabel, dynamicError, summaryCheckDetail } from './dynamicState'
 import { activeFlowEdge, containerBounds, flowEdgePath, flowLayout, graphWidth } from './flowGeometry'
 
 const view = globalThis.DashboardPresentation
@@ -35,7 +35,7 @@ export function DynamicResult({ job, result, onEvidence }) {
         <div><h3>메일 요약</h3><p className="dynamic-summary">{result.summary || '저장된 요약이 없습니다.'}</p></div>
         {result.summary_check?.instruction_in_summary && <p className="dynamic-notice">요약에 지시로 보이는 표현이 포함되어 있어요. 인용일 수도 있으니 내용을 확인해 주세요.</p>}
         <div><h3>원문·요약 비교</h3>
-          <p>{summaryCheckLabel(result.summary_check)}{result.summary_check && ` · ${result.summary_check.parts_total}부분 중 ${result.summary_check.parts_checked}부분 결론`}</p>
+          <p>{summaryCheckDetail(result.summary_check)}</p>
           {result.summary_check?.findings?.map((finding, i) => <div key={i} className="dynamic-evidence">
             <b>{finding.index}번째 부분 · AI 판단 근거</b>
             <p>메일 원문: {finding.source_excerpt}</p><p>생성된 요약: {finding.summary_excerpt}</p>

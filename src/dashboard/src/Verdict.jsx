@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import { pdfResultLabel, scoreReason } from './api'
 import { TYPES } from './rules'
 import { Badge, CloseIcon, Mark, STATES, fmtShort, fmtTime, stateOf } from './ui'
-import { canStartDynamic, dynamicError, dynamicStatus, observedFindings, summaryCheckLabel } from './dynamicState'
+import { canStartDynamic, dynamicError, dynamicStatus, observedFindings, summaryCheckDetail } from './dynamicState'
 import { isPromoted } from './inboxState'
 
 // 항목별 한 줄 설명. "AI는 안 보이는 것도 읽는다"는 목록 위 한 줄(lead)에서 한 번만 말함
@@ -138,7 +138,7 @@ function DynamicSection({ r, onStartDynamic }) {
               <ul className="plain">{COUNTS.map(([k, name]) => <li key={k}>{name} <b>{job.counts[k] ?? 0}건</b></li>)}</ul>
             </td></tr>
           )}
-          {['done', 'incomplete'].includes(phase) && <tr><th scope="row">요약 검사</th><td>{summaryCheckLabel(job.summary_check)}{job.summary_check && ` · ${job.summary_check.parts_total}부분 중 ${job.summary_check.parts_checked}부분 결론`}</td></tr>}
+          {['done', 'incomplete'].includes(phase) && <tr><th scope="row">요약 검사</th><td>{summaryCheckDetail(job.summary_check)}</td></tr>}
           {job?.summary_check?.instruction_in_summary && <tr><th scope="row">요약 확인</th><td>지시로 보이는 표현이 포함되어 있어요. 인용일 수도 있으니 확인해 주세요.</td></tr>}
           {job?.error_code && <tr><th scope="row">원인</th><td>{dynamicError(job.error_code)}</td></tr>}
           {r.dynamicSubmitError && <tr><th scope="row">등록 오류</th><td><span className="error" role="alert">{r.dynamicSubmitError}</span></td></tr>}

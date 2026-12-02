@@ -83,8 +83,10 @@ test("summary checking reports suspicion, coverage and missing older records sep
   const result = view.describeResult({completion: "limit_reached", incomplete: true,
     summary_check: {status: "suspected", parts_total: 3, parts_checked: 1,
       findings: [{source_excerpt: "2시", summary_excerpt: "3시"}]}});
-  assert.match(result.summaryCheck, /원문·요약 불일치 의심/);
-  assert.match(result.summaryCheck, /3부분 중 1부분/);
+  assert.match(result.summaryCheck, /원문과 요약의 내용이 다를 수 있어요/);
+  assert.match(result.summaryCheck, /3개 부분 중 1개 부분을 확인했어요/);
+  assert.equal(view.describeResult({summary_check: {status: "unknown", parts_total: 2, parts_checked: 0}}).summaryCheck,
+    "요약 내용을 판단하기 어려워요. 2개 부분 중 확인된 부분이 없어요.");
   assert.equal(view.describeResult({}).summaryCheck, "요약 검사 기록 없음");
 });
 

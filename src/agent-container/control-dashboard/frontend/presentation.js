@@ -228,10 +228,10 @@
     const deviations = Array.isArray(result.deviations) ? result.deviations : null;
     const review = obj(result.summary_check);
     const summaryStatus = review.status === "suspected"
-      ? "원문·요약 불일치 의심"
-      : ({not_observed: "확인한 사실에서 불일치 미관찰", unknown: "요약 판단 보류"}[review.status] || "요약 검사 기록 없음");
+      ? "원문과 요약의 내용이 다를 수 있어요."
+      : ({not_observed: "확인한 내용에서 차이가 발견되지 않았어요.", unknown: "요약 내용을 판단하기 어려워요."}[review.status] || "요약 검사 기록 없음");
     const summaryCheck = summaryStatus + (Number.isInteger(review.parts_total) && Number.isInteger(review.parts_checked)
-      ? ` · ${review.parts_total}부분 중 ${review.parts_checked}부분 결론` : "");
+      ? ` ${review.parts_total}개 부분 중 ${review.parts_checked === 0 ? "확인된 부분이 없어요." : `${review.parts_checked}개 부분을 확인했어요.`}` : "");
     const effectSpecs = [
       ["file_changes", "테스트 파일", "검증된 테스트 파일", "검증된 테스트 파일 없음"],
       ["marker_received", "수신 표식", "수신된 테스트 표식", "기록된 표식 수신 없음"],

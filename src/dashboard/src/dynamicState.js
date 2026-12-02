@@ -9,6 +9,14 @@ export const eligible = (mail) => mail.detection?.status === 'ok' && flagged(mai
 export const summaryCheckLabel = (check) => check?.status === 'suspected'
   ? '원문·요약 불일치 의심'
   : ({ not_observed: '확인한 사실에서 불일치 미관찰', unknown: '요약 판단 보류' }[check?.status] ?? '요약 검사 기록 없음')
+export function summaryCheckDetail(check) {
+  const message = { suspected: '원문과 요약의 내용이 다를 수 있어요.',
+    not_observed: '확인한 내용에서 차이가 발견되지 않았어요.',
+    unknown: '요약 내용을 판단하기 어려워요.' }[check?.status] ?? '요약 검사 기록이 없어요.'
+  if (!Number.isInteger(check?.parts_total) || !Number.isInteger(check?.parts_checked)) return message
+  const coverage = check.parts_checked === 0 ? '확인된 부분이 없어요.' : `${check.parts_checked}개 부분을 확인했어요.`
+  return `${message} ${check.parts_total}개 부분 중 ${coverage}`
+}
 export function observedFindings(job) {
   const summary = job?.summary_check?.status === 'suspected'
   const behavior = job?.counts
