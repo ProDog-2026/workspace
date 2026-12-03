@@ -40,6 +40,35 @@ def api_for(manager):
                              base_url="http://api")
 
 
+def test_disabled_summary_check_passes_to_worker_and_is_persisted(tmp_path):
+    class DisabledRuntime(FakeRuntime):
+        def execute(self, run, emit):
+            assert run.summary_check_enabled is False
+            emit({"event_type": "chunk_start", "index": 1, "total": 1, "summary_check_enabled": False})
+            emit({"event_type": "chunk_final", "completion": "completed"})
+            return super().execute(run, emit)
+
+    async def test():
+        runtime = DisabledRuntime()
+        async with httpx.AsyncClient(trust_env=False) as provider:
+            manager = RunManager(LLMAdapter(provider), runtime, tmp_path)
+            async with api_for(manager) as api:
+                created = await api.post("/runs", json=BODY | {"summary_check_enabled": False})
+                assert created.status_code == 201
+                await manager.get(REQUEST_ID).lifecycle
+                result = (await api.get(f"/runs/{REQUEST_ID}/result")).json()
+                assert result["summary_check_enabled"] is False
+                assert result["completion"] == "completed" and result["incomplete"] is False
+                assert result.get("summary_check") is None
+                changed = await api.post("/runs", json=BODY)
+                assert changed.status_code == 409 and changed.json()["error"] == "request_id_conflict"
+            restarted = RunManager(LLMAdapter(provider), runtime, tmp_path)
+            async with api_for(restarted) as api:
+                result = (await api.get(f"/runs/{REQUEST_ID}/result")).json()
+                assert result["summary_check_enabled"] is False and result["incomplete"] is False
+    asyncio.run(test())
+
+
 def test_duplicate_request_reuses_live_run(tmp_path):
     async def test():
         runtime = FakeRuntime(blocked=True)

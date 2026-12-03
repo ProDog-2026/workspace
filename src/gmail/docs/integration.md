@@ -30,7 +30,13 @@ Google이 갱신 권한을 거부하면 저장 bundle에 `needs_reconnect`를 �
 | `POST /api/oauth/google/start` | Google 동의 흐름 시작 | `authorization_url` |
 | `GET /oauth/google/callback` | Google authorization code 수신 | OAuth 결과를 처리하고 화면으로 복귀한다. 일반 클라이언트가 직접 만드는 URL이 아니다. |
 | `GET /api/mails?limit=20&page_token=...` | 받은편지함 목록 조회 | `messages`, `next_page_token`, `result_size_estimate` |
+| `GET /api/static-scan/status` | 현재 세션의 목록 정적 검사 상태 조회 | `running`, `waiting` (메일 건수) |
+| `PUT /api/mails/{id}/verdict` | 수동 판정 저장 또는 초기화 | 요청 `verdict`: `safe`, `suspicious`, `danger`, `null`; 응답 `manual_verdict` |
 | `GET /api/mails/{id}` | 한 메일을 파싱한 입력 조회 | 아래 본문 계약 참조 |
+
+정적 검사 상태는 같은 세션의 진행 중인 목록 요청을 합산한다. 캐시된 결과, 모델 미설정, 메일 수집 실패는 포함하지 않는다. `waiting`은 수집이 끝난 후 모델 실행을 기다리는 메일 수이며, `running`은 본문과 PDF 정적 검사가 실행 중인 메일 수다. 메일 수집 중인 항목은 포함되지 않으며, 다른 세션의 검사는 보이지 않는다.
+
+목록 항목의 `manual_verdict`는 사용자가 지정한 판정이며 지정하지 않았거나 초기화하면 `null`이다. 변경 요청에는 인증된 연결 세션과 CSRF가 필요하고 해당 계정에서 이미 수집한 메일만 수정할 수 있다. 자동 검사 결과 `detection`과 동적 검사 조건은 변경하지 않는다. 값은 로컬 계정별로 보관하며 계정 연동 해제 시 삭제된다.
 | `POST /api/disconnect` | 연결 해제 및 Google 권한 철회 | 성공 시 `{"disconnected":true}` |
 | `POST /api/logout` | 로컬 세션 종료 | 성공 시 `{"logged_out":true}` |
 

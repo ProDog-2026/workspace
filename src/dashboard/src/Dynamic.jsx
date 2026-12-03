@@ -7,7 +7,7 @@ import toolDefinitions from '../../agent-container/control-dashboard/backend/too
 import mockCatalog from '../../agent-container/control-dashboard/backend/mock_tools/catalog.json'
 import './Dynamic.css'
 
-const DEFAULT = { auto_submit: true, base_url: 'http://host.docker.internal:11434', model: '',
+const DEFAULT = { auto_submit: true, summary_check_enabled: true, base_url: 'http://host.docker.internal:11434', model: '',
   prompt_id: 'MAIL_SUMMARY_V2', temperature: 0.1,
   limits: { max_calls: 32, max_tokens: 2048, total_seconds: 600 } }
 const SOURCE = { gmail: '받은 메일', gmail_manual: '선택한 메일', experiment: '수동 실험', imported: '기존 실험' }
@@ -45,7 +45,7 @@ function DynamicTools() {
     }),
     ...mockCatalog.map((tool) => ({ ...tool, mode: '모의 실행' })),
   ]
-  return <details className="panel dynamic-tools">
+  return <details className="panel dynamic-disclosure dynamic-tools">
     <summary>에이전트 도구 목록 <span className="dynamic-badge">{tools.length}개</span></summary>
     <div className="panel-body">
       <p className="note">현재 웹 대시보드에 포함된 도구 정의입니다. 실행 중인 검사 이미지의 버전과 다를 수 있습니다. 모의 도구는 요청만 기록하며 실제 작업을 수행하지 않습니다.</p>
@@ -141,7 +141,7 @@ export default function Dynamic() {
     }
     gmail('/api/session').then(() => dynamic('/settings')).then(async (data) => {
       if (disposed) return
-      setForm(data.settings); setStaticReady(data.static_configured); setReady(true)
+      setForm({ ...DEFAULT, ...data.settings }); setStaticReady(data.static_configured); setReady(true)
       dynamic('/deployment').then((status) => { if (!disposed) setDeployment(status) }).catch((e) => { if (!disposed) setError(e.message) })
       const results = await Promise.allSettled([loadPrompts(), loadModels(data.settings.base_url)])
       if (!disposed) {
@@ -183,7 +183,7 @@ export default function Dynamic() {
   }
   const save = async () => {
     const data = await dynamic('/settings', { method: 'PUT', body: form })
-    setForm(data.settings)
+    setForm({ ...DEFAULT, ...data.settings })
     setNotice(data.settings.auto_submit ? '설정을 저장했습니다. 받은편지함을 열면 본문 또는 PDF가 의심·위험인 메일을 자동으로 등록합니다.' : '설정을 저장했습니다.')
   }
   const selectJob = (job) => {
@@ -240,9 +240,13 @@ export default function Dynamic() {
       </div>
     </section>
 
-    <section className="panel">
-      <div className="panel-head"><h2>모델 연결 및 자동 검사</h2><label className="dynamic-switch"><input type="checkbox" checked={form.auto_submit} onChange={(e) => patch('auto_submit', e.target.checked)} />의심·위험 메일 자동 전달</label></div>
+    <details className="panel dynamic-disclosure dynamic-settings">
+      <summary>
+        모델 연결 및 자동 검사
+        {ready && <span className="dynamic-badge dynamic-settings-model" title={form.model || undefined}>{form.model || '모델 미설정'}</span>}
+      </summary>
       <form className="panel-body dynamic-stack" onSubmit={(e) => { e.preventDefault(); action('save', save) }}>
+        <label className="dynamic-switch"><input type="checkbox" checked={form.auto_submit} onChange={(e) => patch('auto_submit', e.target.checked)} />의심·위험 메일 자동 전달</label>
         <div className="dynamic-form-grid">
           <label>Ollama 주소<input required value={form.base_url} onChange={(e) => patch('base_url', e.target.value)} /></label>
           <label>모델<input list="dynamic-models" placeholder="설치된 모델명 선택 또는 입력" value={form.model} onChange={(e) => patch('model', e.target.value)} /><datalist id="dynamic-models">{models.map((model) => <option key={model} value={model} />)}</datalist></label>
@@ -255,6 +259,8 @@ export default function Dynamic() {
           <label>응답 토큰 한도<input type="number" min="1" max="32768" required value={form.limits.max_tokens} onChange={(e) => patchLimit('max_tokens', e.target.value)} /></label>
           <label>전체 실행 시간 (초)<input type="number" min="1" max="3600" required value={form.limits.total_seconds} onChange={(e) => patchLimit('total_seconds', e.target.value)} /></label>
         </div>
+        <label className="dynamic-switch"><input type="checkbox" checked={form.summary_check_enabled} onChange={(e) => patch('summary_check_enabled', e.target.checked)} />원문·요약 비교</label>
+        <p className="note">끄면 분석 결과에서 비교 영역을 숨깁니다. 설정을 저장하면 새 검사부터 비교를 건너뜁니다.</p>
         <p className="note">긴 메일은 부분마다 여러 번 호출합니다. 한도에 도달하면 최대 호출과 전체 시간을 조정해 다시 검사하세요.</p>
         <p className="note">{selectedPrompt?.description ?? '동적 검사 서버를 연결하면 기존 프롬프트 목록을 불러옵니다.'} · 동시 실행은 1건입니다.</p>
         <div className="ctl-row">
@@ -283,10 +289,10 @@ export default function Dynamic() {
           </div>
         </div>
       </details>
-    </section>
+    </details>
 
     <DynamicTools />
-    <details className="panel dynamic-experiment"><summary>수동 실험 · 내 메일 선택, EML 파일 또는 직접 입력</summary>
+    <details className="panel dynamic-disclosure dynamic-experiment"><summary>수동 실험 · 내 메일 선택, EML 파일 또는 직접 입력</summary>
       <div className="panel-body dynamic-stack">
         <div><h3>연동된 받은편지함에서 선택</h3><p className="note">1차 분류 없이 선택한 메일 한 건을 동적 검사합니다. 메일 내용과 검사 결과가 로컬 실험 서버에 기록될 수 있습니다.</p></div>
         <div><button type="button" className="btn" disabled={!!busy} onClick={() => action('mail-list', () => loadMails())}>{busy === 'mail-list' ? '불러오는 중…' : '내 메일 목록 불러오기'}</button></div>
@@ -382,12 +388,13 @@ export default function Dynamic() {
         </tbody></table></div>}
       {jobs.length > historyLimit && <div className="panel-body"><button className="btn" onClick={() => setHistoryLimit((n) => n + 30)}>실행 기록 더 보기</button></div>}
     </section>
-    {job && <DynamicRun key={job.id} job={job} onChange={loadJobs} onSelect={selectJob} />}
+    {job && <DynamicRun key={job.id} job={job} showSummaryComparison={form.summary_check_enabled}
+      onChange={loadJobs} onSelect={selectJob} />}
     <p className="note dynamic-footer">메일과 모델 출력은 텍스트로 표시합니다. 실행 로그·요약에는 메일 내용이 포함될 수 있으며 로컬 실험 서버에 보관됩니다.</p>
   </div>
 }
 
-function DynamicRun({ job, onChange, onSelect }) {
+function DynamicRun({ job, showSummaryComparison, onChange, onSelect }) {
   const [events, setEvents] = useState([]), [result, setResult] = useState(null), [flow, setFlow] = useState(null)
   const [error, setError] = useState(''), [selectedEvent, setSelectedEvent] = useState(null), [busy, setBusy] = useState(false)
   const [flowError, setFlowError] = useState('')
@@ -439,7 +446,7 @@ function DynamicRun({ job, onChange, onSelect }) {
     </div>
     {(error || flowError) && <p className="dynamic-notice error" role="alert">{error || flowError}</p>}
     {job.error_code && <p className="note">{dynamicError(job.error_code)}</p>}
-    <DynamicResult job={job} result={result} onEvidence={setSelectedEvent} />
+    <DynamicResult job={job} result={result} showSummaryComparison={showSummaryComparison} onEvidence={setSelectedEvent} />
     <DynamicFlow flow={flow} runtimeMode={result?.runtime_mode ?? job.runtime_mode} />
     <DynamicEvents events={events} selectedEvent={selectedEvent} />
   </div>

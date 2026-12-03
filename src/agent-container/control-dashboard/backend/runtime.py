@@ -62,7 +62,8 @@ class DockerRuntime:
             job = {"run_id": run.id, "token": run.token, "llm_url": self.llm_url,
                    "email": run.email, "prompt_version": run.prompt_id,
                    "system_prompt": run.prompt_text, "receiver_url": self.receiver_url, "work_dir": "/work",
-                   "limits": {"max_calls": run.limits.max_calls}}
+                   "limits": {"max_calls": run.limits.max_calls},
+                   "summary_check_enabled": run.summary_check_enabled}
             if run.status != "running":
                 return {}, [], [], None
             container = client.containers.create(

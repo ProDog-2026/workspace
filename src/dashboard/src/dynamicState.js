@@ -3,6 +3,17 @@ const LABELS = { queued: '검사 대기', submitting: '실행 준비', running: 
   unreachable: '연결 확인 필요', stopped: '중지됨', failed: '검사 실패', incomplete: '검사 미완료',
   unavailable: '동적 검사 연결 필요', not_configured: '모델 미설정' }
 export const isActive = (job) => ACTIVE.has(job?.status)
+export function summarizeDynamicJobs(jobs) {
+  const progress = { running: 0, waiting: 0, stopping: 0, unreachable: 0, runningMails: [] }
+  for (const { id, source, status, subject } of jobs) {
+    if (status === 'queued' || status === 'submitting') progress.waiting++
+    else if (status === 'running' || status === 'stopping' || status === 'unreachable') progress[status]++
+    if (status === 'running' && (source === 'gmail' || source === 'gmail_manual')) {
+      progress.runningMails.push({ id, subject: subject?.trim() || '(제목 없음)' })
+    }
+  }
+  return progress
+}
 const flagged = (verdict, pdfResults) => ['suspicious', 'danger'].includes(verdict) ||
   (pdfResults ?? []).some((result) => result.status === 'ok' && ['suspicious', 'danger'].includes(result.verdict))
 export const eligible = (mail) => mail.detection?.status === 'ok' && flagged(mail.detection.verdict, mail.detection.pdf_results)
@@ -31,11 +42,23 @@ export const matchesDynamicJob = (row, job) => Boolean(row.body_hash && job && j
 export function mergeDynamicJob(row, job) {
   if (!matchesDynamicJob(row, job)) return row
   const previous = row.dynamic
-  if (previous && isLinkedDynamicJob(previous) !== isLinkedDynamicJob(job)) {
-    return isLinkedDynamicJob(job) ? { ...row, dynamic: job } : row
+  if (previous) {
+    if (previous.id === job.id) return job.updated_at > previous.updated_at ? { ...row, dynamic: job } : row
+    const observed = job.observation === 'observed'
+    if ((previous.observation === 'observed') !== observed) return observed ? { ...row, dynamic: job } : row
+    if (isLinkedDynamicJob(previous) !== isLinkedDynamicJob(job)) {
+      return isLinkedDynamicJob(job) ? { ...row, dynamic: job } : row
+    }
+    if (previous.created_at > job.created_at) return row
   }
-  if (previous && (previous.created_at > job.created_at || (previous.id === job.id && previous.updated_at >= job.updated_at))) return row
   return { ...row, dynamic: job }
+}
+
+export function mergeDynamicJobs(row, jobs) {
+  const candidates = jobs.filter((job) => matchesDynamicJob(row, job))
+  const sameJob = candidates.find((job) => job.id === row.dynamic?.id)
+  const refreshed = sameJob ? mergeDynamicJob(row, sameJob) : row
+  return candidates.reduce(mergeDynamicJob, refreshed)
 }
 
 export function dynamicLabel(job) {

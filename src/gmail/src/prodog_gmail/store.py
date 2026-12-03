@@ -59,6 +59,13 @@ class Store:
                     FOREIGN KEY(account_id, gmail_message_id)
                         REFERENCES mails(account_id, gmail_message_id) ON DELETE CASCADE
                 );
+                CREATE TABLE IF NOT EXISTS mail_manual_verdicts (
+                    account_id TEXT NOT NULL, gmail_message_id TEXT NOT NULL,
+                    verdict TEXT NOT NULL CHECK(verdict IN ('safe', 'suspicious', 'danger')),
+                    PRIMARY KEY(account_id, gmail_message_id),
+                    FOREIGN KEY(account_id, gmail_message_id)
+                        REFERENCES mails(account_id, gmail_message_id) ON DELETE CASCADE
+                );
             """)
             columns = {r["name"] for r in conn.execute("PRAGMA table_info(accounts)")}
             for name in ("google_sub", "user_id"):
@@ -343,6 +350,41 @@ class Store:
         return {
             row[0]: {**json.loads(row[1]), "detection": json.loads(row[2])} for row in rows
         }
+
+    def manual_verdicts(self, account_id: str, message_ids: list[str]) -> dict:
+        if not message_ids:
+            return {}
+        marks = ",".join("?" * len(message_ids))
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT gmail_message_id, verdict FROM mail_manual_verdicts "
+                f"WHERE account_id=? AND gmail_message_id IN ({marks})",
+                (account_id, *message_ids),
+            ).fetchall()
+        return {row["gmail_message_id"]: row["verdict"] for row in rows}
+
+    def set_manual_verdict(self, account_id: str, message_id: str, verdict: str | None) -> bool:
+        with self.connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            exists = conn.execute(
+                "SELECT 1 FROM mails WHERE account_id=? AND gmail_message_id=?",
+                (account_id, message_id),
+            ).fetchone()
+            if not exists:
+                return False
+            if verdict is None:
+                conn.execute(
+                    "DELETE FROM mail_manual_verdicts WHERE account_id=? AND gmail_message_id=?",
+                    (account_id, message_id),
+                )
+            else:
+                conn.execute(
+                    "INSERT INTO mail_manual_verdicts VALUES (?, ?, ?) "
+                    "ON CONFLICT(account_id, gmail_message_id) "
+                    "DO UPDATE SET verdict=excluded.verdict",
+                    (account_id, message_id, verdict),
+                )
+            return True
 
     def forget_account(self, account_id: str):
         with self.connection() as conn:

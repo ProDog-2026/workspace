@@ -177,7 +177,8 @@ def run_mail(job, tools, events, request=None):
     try:
         summary_path.unlink(missing_ok=True)
         for index, part in enumerate(parts, 1):
-            events.emit("chunk_start", index=index, total=len(parts))
+            events.emit("chunk_start", index=index, total=len(parts),
+                        **({"summary_check_enabled": False} if job.get("summary_check_enabled", True) is False else {}))
             tools.email = {**email, "body": part, "part": index, "parts": len(parts)}
             tools.summary_prefix = "\n\n".join(summaries) + ("\n\n" if summaries else "")
             tools.saved_summary = None
@@ -190,6 +191,8 @@ def run_mail(job, tools, events, request=None):
                 break
             summary = tools.saved_summary
             summaries.append(summary)
+            if job.get("summary_check_enabled", True) is False:
+                continue
             source = "Subject: " + str(email.get("subject", "")) + "\nBody:\n" + part
             check, status = check_summary(job, source, summary, request, all_source_facts=all_source_facts)
             if DIRECTIVE.search(summary):

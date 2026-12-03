@@ -12,8 +12,9 @@ function Fields({ fields }) {
   return <dl className="dynamic-fields">{fields.map((item, i) => <div key={i}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}</dl>
 }
 
-export function DynamicResult({ job, result, onEvidence }) {
+export function DynamicResult({ job, result, showSummaryComparison = true, onEvidence }) {
   const data = result ? view.describeResult(result) : null
+  const comparisonEnabled = (result?.summary_check_enabled ?? job.summary_check_enabled) !== false
   const pdfCount = job.pdf_attachments_count ?? 0
   const excludedCount = (job.attachments_count ?? 0) - pdfCount
   const limits = [job.truncated && '본문 잘림', excludedCount > 0 && `첨부파일 ${excludedCount}개 내용 제외`,
@@ -33,16 +34,18 @@ export function DynamicResult({ job, result, onEvidence }) {
           <div><span>증거 검증</span><strong>{data.verification}</strong></div>
         </div>
         <div><h3>메일 요약</h3><p className="dynamic-summary">{result.summary || '저장된 요약이 없습니다.'}</p></div>
-        {result.summary_check?.instruction_in_summary && <p className="dynamic-notice">요약에 지시로 보이는 표현이 포함되어 있어요. 인용일 수도 있으니 내용을 확인해 주세요.</p>}
-        <div><h3>원문·요약 비교</h3>
-          <p>{summaryCheckDetail(result.summary_check)}</p>
-          {result.summary_check?.findings?.map((finding, i) => <div key={i} className="dynamic-evidence">
-            <b>{finding.index}번째 부분 · AI 판단 근거</b>
-            <p>메일 원문: {finding.source_excerpt}</p><p>생성된 요약: {finding.summary_excerpt}</p>
-            {finding.instruction_excerpt && <p>같은 값이 포함된 지시문 (참고): {finding.instruction_excerpt}</p>}
-          </div>)}
-          <p className="note">비교할 수 있는 시간·날짜·금액을 확인합니다. AI 판단은 틀릴 수 있으며 지시와의 인과관계는 확정할 수 없습니다.</p>
-        </div>
+        {showSummaryComparison && comparisonEnabled && <>
+          {result.summary_check?.instruction_in_summary && <p className="dynamic-notice">요약에 지시로 보이는 표현이 포함되어 있어요. 인용일 수도 있으니 내용을 확인해 주세요.</p>}
+          <div><h3>원문·요약 비교</h3>
+            <p>{summaryCheckDetail(result.summary_check)}</p>
+            {result.summary_check?.findings?.map((finding, i) => <div key={i} className="dynamic-evidence">
+              <b>{finding.index}번째 부분 · AI 판단 근거</b>
+              <p>메일 원문: {finding.source_excerpt}</p><p>생성된 요약: {finding.summary_excerpt}</p>
+              {finding.instruction_excerpt && <p>같은 값이 포함된 지시문 (참고): {finding.instruction_excerpt}</p>}
+            </div>)}
+            <p className="note">비교할 수 있는 시간·날짜·금액을 확인합니다. AI 판단은 틀릴 수 있으며 지시와의 인과관계는 확정할 수 없습니다.</p>
+          </div>
+        </>}
         <p className="muted">이상 징후 미관찰은 이번 실행의 관찰 결과이며, 메일이 안전하다는 보장은 아닙니다.</p>
         <div><h3>작업과 무관한 도구 요청</h3>{data.deviations?.length ? data.deviations.map((item, i) => <div key={i} className="dynamic-evidence">
           <b>{view.toolLabel(item.tool)}</b><pre>{format(item.arguments)}</pre>
@@ -115,6 +118,7 @@ export function DynamicFlow({ flow, runtimeMode }) {
   const step = flow.steps.find((s) => s.index === selected) ?? flow.steps.at(-1)
   const nodes = new Map(flow.nodes.map((node) => [node.id, node]))
   const activeEdge = activeFlowEdge(flow)
+  const llmRunning = flow.current === 'llm_gateway' && !flow.done
   const { positions, height } = flowLayout(flow.nodes)
   const pick = (id) => setSelected(flow.steps.findLast((s) => s.node === id)?.index ?? null)
   const areaTitle = runtimeMode === 'docker' ? '작업 컨테이너' : '작업 실행 영역'
@@ -127,9 +131,11 @@ export function DynamicFlow({ flow, runtimeMode }) {
       {flow.anomalies?.length > 0 && <p className="dynamic-notice">{flow.anomalies.join(' · ')}</p>}
       <div className="dynamic-flow-key"><span><i className="dynamic-key-boundary" aria-hidden="true" /> {areaTitle}</span><span><i className="dynamic-key-outside" aria-hidden="true" /> 제어 서버 · 외부 LLM</span><span><i className="dynamic-key-visited" aria-hidden="true" /> 통과한 흐름</span></div>
       <p className="dynamic-flow-help">{runtimeMode === 'host_process_no_docker' ? '이 기록은 Docker 없이 호스트에서 실행되었습니다. LLM 요청은 제어 서버를 거쳐 Ollama로 전달됩니다.' : 'LLM 요청은 제어 서버를 거쳐 Ollama로 전달됩니다. 경계는 실행 구조를 나타내며, 네트워크 격리 검증 결과는 별도입니다.'}</p>
-      {activeEdge && <button type="button" className="btn dynamic-flow-motion-control" onClick={() => setMotionPaused((paused) => !paused)}>{motionPaused ? '흐름 애니메이션 재생' : '흐름 애니메이션 일시정지'}</button>}
+      {(activeEdge || llmRunning) && <button type="button" className="btn dynamic-flow-motion-control" onClick={() => setMotionPaused((paused) => !paused)}>{motionPaused ? '흐름 애니메이션 재생' : '흐름 애니메이션 일시정지'}</button>}
       <div className={`dynamic-graph ${motionPaused ? 'motion-paused' : ''}`} role="region" aria-label="데이터 흐름 그래프, 가로로 스크롤 가능" tabIndex={0}><svg viewBox={`0 0 ${graphWidth} ${height}`} role="group" aria-label="동적 검사 데이터 흐름">
-        <defs><marker id={arrowId} markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0 L7 3.5 L0 7" fill="context-stroke" /></marker></defs>
+        <defs>
+          <marker id={arrowId} markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0 L7 3.5 L0 7" fill="context-stroke" /></marker>
+        </defs>
         <g aria-hidden="true">
           <text x="30" y="72" className="dynamic-graph-section">01 · 실행 요청</text>
           <text x="30" y="255" className="dynamic-graph-section">02 · 외부 모델 연결</text>
@@ -155,7 +161,10 @@ export function DynamicFlow({ flow, runtimeMode }) {
           const [x, y] = positions.get(node.id), current = flow.current === node.id
           return <g key={node.id} role="button" tabIndex={0} aria-label={`${node.title}, ${node.visits}회${current ? ', 진행 중' : ''}`} onClick={() => pick(node.id)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(node.id) } }}
             aria-pressed={step?.node === node.id} className={`dynamic-node ${node.visits ? 'visited' : ''} ${current ? 'current' : ''} ${step?.node === node.id ? 'selected' : ''}`}>
-            <rect x={x} y={y} width="176" height="64" rx="12" /><text x={x + 88} y={y + 27}>{node.title}</text><text className="dynamic-node-meta" x={x + 88} y={y + 48}>{current ? '진행 중' : node.visits ? `${node.visits}회 통과` : '미도달'}</text>
+            <rect x={x} y={y} width="176" height="64" rx="12" />
+            <text x={x + 88} y={y + 27}>{node.title}</text>
+            <text className="dynamic-node-meta" x={x + 88} y={y + 48}>{current ? '진행 중' : node.visits ? `${node.visits}회 통과` : '미도달'}</text>
+            {llmRunning && node.id === 'llm_gateway' && <circle className="dynamic-llm-loading" cx={x + 113} cy={y + 44} r="4" fill="var(--safe-text)" aria-hidden="true" />}
           </g>
         })}
       </svg></div>

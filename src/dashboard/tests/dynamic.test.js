@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { canStartDynamic, dynamicError, dynamicLabel, dynamicStatus, eligible, isActive, mergeDynamicJob, observedFindings, summaryCheckDetail } from '../src/dynamicState.js'
+import { canStartDynamic, dynamicError, dynamicLabel, dynamicStatus, eligible, isActive, mergeDynamicJob, observedFindings, summarizeDynamicJobs, summaryCheckDetail } from '../src/dynamicState.js'
 import { dynamic, pdfResultLabel, scoreReason, toRow, UNREACHABLE } from '../src/api.js'
 import { stateOf } from '../src/inboxState.js'
 import { createInboxDispatcher } from '../src/inboxDispatcher.js'
@@ -123,6 +123,20 @@ test('a standalone experiment cannot replace a linked result for the same mail',
   const both = mergeDynamicJob({ ...row, dynamic: manual }, linked)
   assert.equal(both.dynamic, linked)
   assert.equal(mergeDynamicJob(both, manual), both)
+})
+
+test('a manual Gmail observation affects the matching mail even without a static verdict', () => {
+  const row = { id: 'mail', body_hash: 'hash', gmail_message_id: 'mail', pending: true, status: 'ok' }
+  const automatic = { id: 'auto', mail_id: 'mail', body_hash: 'hash', source: 'gmail',
+    observation: 'not_observed', status: 'completed', created_at: 4 }
+  const manual = { ...automatic, id: 'manual', source: 'gmail_manual', observation: 'observed', created_at: 2 }
+  const classified = mergeDynamicJob({ ...row, dynamic: automatic }, manual)
+  assert.equal(classified.dynamic.id, 'manual')
+  assert.equal(stateOf(classified), 'danger')
+  assert.equal(mergeDynamicJob(classified, automatic), classified)
+  assert.equal(stateOf({ ...row, dynamic: { ...manual, observation: 'not_observed' } }), 'unobserved')
+  assert.equal(stateOf({ ...row, pending: false, verdict: 'suspicious',
+    dynamic: { ...manual, observation: 'not_observed' } }), 'suspicious')
 })
 
 test('only excluded attachments make the static result incomplete', () => {
@@ -342,4 +356,24 @@ test('network failures retain a retryable error code for dynamic submission', as
   t.after(() => { globalThis.fetch = original })
   globalThis.fetch = async () => { throw new TypeError('network unavailable') }
   await assert.rejects(dynamic('/jobs'), { code: UNREACHABLE })
+})
+test('live dynamic status counts all jobs and shows only running mail titles', () => {
+  const jobs = [
+    ...Array.from({ length: 6 }, (_, i) => ({ status: 'queued', source: 'gmail', subject: `Waiting ${i}` })),
+    { status: 'submitting', mail_id: 'older-mail' },
+    { id: 'running-mail', status: 'running', source: 'gmail', subject: '회의 안내' },
+    { id: 'manual-mail', status: 'running', source: 'gmail_manual', subject: '  ' },
+    { status: 'running', source: 'experiment', subject: '실험용 제목' },
+    { status: 'stopping', mail_id: 'previous-job' },
+    { status: 'unreachable', mail_id: 'connection-lost' },
+    { status: 'completed', source: 'gmail', subject: '완료된 메일' },
+    { status: 'failed', mail_id: 'mail-1' },
+  ]
+  assert.deepEqual(summarizeDynamicJobs(jobs), {
+    running: 3, waiting: 7, stopping: 1, unreachable: 1,
+    runningMails: [
+      { id: 'running-mail', subject: '회의 안내' },
+      { id: 'manual-mail', subject: '(제목 없음)' },
+    ],
+  })
 })

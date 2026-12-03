@@ -2,7 +2,9 @@ import base64
 import hashlib
 import json
 import sqlite3
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -11,7 +13,7 @@ from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from oidc_provider import id_token, jwks
 
-from prodog_gmail.app import COOKIE, create_app
+from prodog_gmail.app import COOKIE, create_app, select_mail_dynamic_job
 from prodog_gmail.config import GMAIL_SCOPE, Settings
 from prodog_gmail.demo import demo_messages
 from prodog_gmail.scan import model_key
@@ -46,6 +48,209 @@ def connect_demo(client):
     assert response.status_code == 200
     return response.json()
 
+
+def test_select_mail_dynamic_job_preserves_observations_and_uses_same_id_updates():
+    def job(job_id, source, observation, created, updated, **overrides):
+        return {'id': job_id, 'source': source, 'observation': observation,
+                'created_at': created, 'updated_at': updated,
+                'mail_id': 'mail', 'body_hash': 'hash', **overrides}
+
+    auto = job('auto', 'gmail', 'not_observed', 10, 10)
+    manual = job('manual', 'gmail_manual', 'observed', 2, 2)
+    assert select_mail_dynamic_job([auto, manual], 'mail', 'hash') == manual
+    newer_auto = job('new-auto', 'gmail', 'not_observed', 20, 20)
+    assert select_mail_dynamic_job([newer_auto, manual], 'mail', 'hash') == manual
+    auto_observed = job('auto-observed', 'gmail', 'observed', 1, 1)
+    assert select_mail_dynamic_job([manual, auto_observed], 'mail', 'hash') == auto_observed
+    latest_manual = job('manual-new', 'gmail_manual', 'observed', 3, 3)
+    assert select_mail_dynamic_job([manual, latest_manual], 'mail', 'hash') == latest_manual
+    newer_update = job('manual', 'gmail_manual', 'not_observed', 2, 5)
+    assert select_mail_dynamic_job([manual, auto, newer_update], 'mail', 'hash') == auto
+    wrong_hash = job('wrong', 'gmail', 'observed', 100, 100, body_hash='other')
+    experiment = job('exp', 'experiment', 'observed', 100, 100)
+    assert select_mail_dynamic_job([wrong_hash, experiment], 'mail', 'hash') is None
+    assert select_mail_dynamic_job([manual], 'mail', None) is None
+
+
+def test_inbox_uses_owned_observed_manual_job_over_automatic_job(client):
+    connect_demo(client)
+    message = client.get('/api/mails?limit=1').json()['messages'][0]
+    account = client.app.state.store.session(client.cookies.get(COOKIE))['account_id']
+
+    def insert_job(job_id, owner, source, observation, created, body_hash):
+        data = {'mail_id': message['id'], 'body_hash': body_hash,
+                'source': source, 'observation': observation}
+        with client.app.state.store.connection() as db:
+            db.execute('INSERT INTO dynamic_jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                       (job_id, owner, None, None, 'completed', created, created, json.dumps(data)))
+
+    insert_job('automatic', account, 'gmail', 'not_observed', 20, message['body_hash'])
+    insert_job('manual', account, 'gmail_manual', 'observed', 10, message['body_hash'])
+    insert_job('foreign', 'different-owner', 'gmail', 'observed', 30, message['body_hash'])
+    insert_job('different-body', account, 'gmail', 'observed', 40, 'different')
+    current = client.get('/api/mails?limit=1').json()['messages'][0]
+    assert current['dynamic']['id'] == 'manual'
+    assert current['dynamic']['observation'] == 'observed'
+
+
+def test_manual_verdict_auth_validation_cache_reset_and_account_isolation(client):
+    path = '/api/mails/example/verdict'
+    assert client.put(path, json={'verdict': 'safe'}).status_code in (401, 403)
+    connect_demo(client)
+    listed = client.get('/api/mails?limit=1').json()['messages'][0]
+    mail_id = listed['id']
+    path = f'/api/mails/{mail_id}/verdict'
+    secret = client.cookies.get(COOKIE)
+    headers = {'Origin': BASE, 'X-CSRF-Token': client.app.state.store.csrf(secret)}
+    assert listed['manual_verdict'] is None
+    assert client.put(path, json={'verdict': 'danger'}).status_code == 403
+    for payload in ({}, {'verdict': 'unknown'}, {'verdict': True}, {'verdict': 'safe', 'extra': 1}):
+        assert client.put(path, headers=headers, json=payload).status_code == 422
+    for bad_id, status in [('not-found', 404), ('invalid%21', 400)]:
+        bad_path = f'/api/mails/{bad_id}/verdict'
+        assert client.put(bad_path, headers=headers, json={'verdict': 'safe'}).status_code == status
+    changed = client.put(path, headers=headers, json={'verdict': 'danger'})
+    assert changed.json() == {'manual_verdict': 'danger'}
+    cached = client.get('/api/mails?limit=1').json()['messages'][0]
+    assert cached['manual_verdict'] == 'danger'
+    assert cached['detection'] == listed['detection']
+
+    store = client.app.state.store
+    other_account = store.account('other@example.invalid', 'demo')
+    other_secret = store.new_session(other_account)
+    other_headers = {'Cookie': f'{COOKIE}={other_secret}', 'Origin': BASE,
+                     'X-CSRF-Token': store.csrf(other_secret)}
+    # A foreign account cannot modify this ID until it has its own metadata row.
+    assert client.put(path, headers=other_headers, json={'verdict': 'safe'}).status_code == 404
+    store.save_metadata(other_account, listed)
+    changed_other = client.put(path, headers=other_headers, json={'verdict': 'safe'})
+    assert changed_other.json() == {'manual_verdict': 'safe'}
+    assert store.manual_verdicts(other_account, [mail_id]) == {mail_id: 'safe'}
+    assert client.get('/api/mails?limit=1').json()['messages'][0]['manual_verdict'] == 'danger'
+    reset = client.put(path, headers=headers, json={'verdict': None})
+    assert reset.json() == {'manual_verdict': None}
+    assert client.get('/api/mails?limit=1').json()['messages'][0]['manual_verdict'] is None
+    assert store.manual_verdicts(other_account, [mail_id]) == {mail_id: 'safe'}
+    store.forget_account(other_account)
+    assert store.manual_verdicts(other_account, [mail_id]) == {}
+
+
+def test_manual_verdict_does_not_change_model_detection_or_its_cache(client, monkeypatch):
+    connect_demo(client)
+    client.app.state.detector = {
+        'created_at': 'test', 'suspicious_threshold': 0.1, 'danger_threshold': 0.9,
+    }
+    detection = {'status': 'ok', 'verdict': 'suspicious', 'static_score': 30, 'pdf_results': []}
+    monkeypatch.setattr('prodog_gmail.app.scan_mail', lambda *_: detection)
+    first = client.get('/api/mails?limit=1').json()['messages'][0]
+    secret = client.cookies.get(COOKIE)
+    headers = {'Origin': BASE, 'X-CSRF-Token': client.app.state.store.csrf(secret)}
+    path = f"/api/mails/{first['id']}/verdict"
+    assert client.put(path, headers=headers, json={'verdict': 'safe'}).status_code == 200
+    monkeypatch.setattr('prodog_gmail.app.scan_mail', lambda *_: pytest.fail('cache miss'))
+    after = client.get('/api/mails?limit=1').json()['messages'][0]
+    assert after['manual_verdict'] == 'safe'
+    assert after['detection'] == detection
+
+
+def test_static_scan_status_tracks_running_and_waiting_per_session(client, monkeypatch):
+    assert client.get('/api/static-scan/status').status_code == 401
+    connect_demo(client)
+    secret = client.cookies.get(COOKIE)
+    account_id = client.app.state.store.session(secret)['account_id']
+    other_secret = client.app.state.store.new_session(account_id)
+    client.app.state.detector = {
+        'created_at': 'test', 'suspicious_threshold': 0.1, 'danger_threshold': 0.9,
+    }
+    started, release = threading.Event(), threading.Event()
+
+    def slow_scan(detector, mail):
+        started.set()
+        assert release.wait(10)
+        return {'status': 'ok', 'verdict': 'safe', 'pdf_results': []}
+
+    monkeypatch.setattr('prodog_gmail.app.scan_mail', slow_scan)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        request = executor.submit(client.get, '/api/mails?limit=3')
+        try:
+            assert started.wait(5)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                status = client.get('/api/static-scan/status').json()
+                if status == {'running': 1, 'waiting': 2}:
+                    break
+                time.sleep(0.02)
+            assert status == {'running': 1, 'waiting': 2}
+            other = client.get(
+                '/api/static-scan/status', headers={'Cookie': f'{COOKIE}={other_secret}'}
+            )
+            assert other.json() == {'running': 0, 'waiting': 0}
+        finally:
+            release.set()
+        assert request.result(timeout=10).status_code == 200
+    assert client.get('/api/static-scan/status').json() == {'running': 0, 'waiting': 0}
+
+    # A cached response must not schedule another model invocation.
+    monkeypatch.setattr('prodog_gmail.app.scan_mail', lambda *_: pytest.fail('cache miss'))
+    assert client.get('/api/mails?limit=3').status_code == 200
+    assert client.get('/api/static-scan/status').json() == {'running': 0, 'waiting': 0}
+
+
+def test_static_scan_status_cleans_up_on_failure_and_skips_unconfigured_model(client, monkeypatch):
+    connect_demo(client)
+    monkeypatch.setattr(
+        'prodog_gmail.app.scan_mail', lambda *_: pytest.fail('model not configured')
+    )
+    assert client.get('/api/mails?limit=1').status_code == 200
+    assert client.get('/api/static-scan/status').json() == {'running': 0, 'waiting': 0}
+
+    client.app.state.detector = {
+        'created_at': 'test', 'suspicious_threshold': 0.1, 'danger_threshold': 0.9,
+    }
+
+    def fail_scan(*_):
+        raise RuntimeError('test scan failure')
+
+    monkeypatch.setattr('prodog_gmail.app.scan_mail', fail_scan)
+    with pytest.raises(RuntimeError, match='test scan failure'):
+        client.get('/api/mails?limit=1')
+    assert client.get('/api/static-scan/status').json() == {'running': 0, 'waiting': 0}
+
+
+def test_static_scan_status_keeps_count_when_request_is_cancelled(client, monkeypatch):
+    connect_demo(client)
+    secret = client.cookies.get(COOKIE)
+    client.app.state.detector = {
+        'created_at': 'test', 'suspicious_threshold': 0.1, 'danger_threshold': 0.9,
+    }
+    started, release = threading.Event(), threading.Event()
+
+    def slow_scan(*_):
+        started.set()
+        assert release.wait(10)
+        return {'status': 'ok', 'verdict': 'safe', 'pdf_results': []}
+
+    monkeypatch.setattr('prodog_gmail.app.scan_mail', slow_scan)
+
+    async def request_page():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=client.app), base_url=BASE,
+                                     cookies={COOKIE: secret}) as session:
+            await session.get('/api/mails?limit=1')
+
+    request = client.portal.start_task_soon(request_page)
+    try:
+        assert started.wait(5)
+        request.cancel()
+        assert client.get('/api/static-scan/status').json() == {'running': 1, 'waiting': 0}
+    finally:
+        release.set()
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        status = client.get('/api/static-scan/status').json()
+        if status == {'running': 0, 'waiting': 0}:
+            break
+        time.sleep(0.02)
+    assert status == {'running': 0, 'waiting': 0}
 
 def oauth_start(client):
     response = post(client, "/api/oauth/google/start")

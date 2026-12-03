@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { dynamic, gmail } from './api'
-import { canStartDynamic, isActive, isLinkedDynamicJob, matchesDynamicJob, mergeDynamicJob } from './dynamicState'
+import { dynamic, gmail, toExperimentRow } from './api'
+import { canStartDynamic, mergeDynamicJob, mergeDynamicJobs, summarizeDynamicJobs } from './dynamicState'
 import { createInboxDispatcher } from './inboxDispatcher'
 
 const SUBMISSION_ERRORS = {
@@ -11,6 +11,9 @@ const SUBMISSION_ERRORS = {
 export default function useDynamicInbox(rows, setRows) {
   const [settings, setSettings] = useState(null)
   const [notice, setNotice] = useState('')
+  const [progress, setProgress] = useState(null)
+  const [experiments, setExperiments] = useState([])
+  const [refreshError, setRefreshError] = useState(false)
   const dispatcher = useRef(null)
   const submissions = useRef(new Set())
   const updateSubmission = useCallback((row, submitting, error, job) => {
@@ -66,24 +69,42 @@ export default function useDynamicInbox(rows, setRows) {
     dispatcher.current?.add(eligible)
   }, [rows, settings])
 
-  const activeIds = (rows ?? []).filter((r) => isActive(r.dynamic)).map((r) => r.dynamic.id).join(',')
+  const canRefreshJobs = settings !== null || rows !== null
   useEffect(() => {
-    if (!activeIds) return
+    if (!canRefreshJobs) return
+    const controller = new AbortController()
     let stopped = false, timer
     const refresh = async () => {
       try {
-        const { jobs } = await dynamic('/jobs')
+        const { jobs } = await dynamic('/jobs', { signal: controller.signal })
         if (stopped) return
-        setRows((prev) => prev?.map((row) => {
-          const matching = jobs.filter((job) => matchesDynamicJob(row, job))
-          const job = matching.find(isLinkedDynamicJob) ?? matching[0]
-          return mergeDynamicJob(row, job)
-        }) ?? prev)
-      } catch (error) { if (!stopped) setNotice(error.message) }
-      if (!stopped) timer = setTimeout(refresh, 1500)
+        const next = summarizeDynamicJobs(jobs)
+        const uploaded = jobs.filter((job) => job.source === 'experiment').map(toExperimentRow)
+        setExperiments((previous) => uploaded.length === previous.length && uploaded.every((row, i) =>
+          row.id === previous[i].id && row.dynamic.updated_at === previous[i].dynamic.updated_at
+        ) ? previous : uploaded)
+        setProgress((previous) => {
+          if (!previous) return next
+          const sameCounts = next.running === previous.running && next.waiting === previous.waiting &&
+            next.stopping === previous.stopping && next.unreachable === previous.unreachable
+          const sameMails = next.runningMails.length === previous.runningMails.length &&
+            next.runningMails.every(({ id, subject }, i) => {
+              const mail = previous.runningMails[i]
+              return mail.id === id && mail.subject === subject
+            })
+          return sameCounts && sameMails ? previous : next
+        })
+        setRefreshError(false)
+        setRows((prev) => {
+          if (!prev?.length) return prev
+          const updated = prev.map((row) => mergeDynamicJobs(row, jobs))
+          return updated.some((row, i) => row !== prev[i]) ? updated : prev
+        })
+      } catch { if (!stopped) setRefreshError(true) }
+      if (!stopped) timer = setTimeout(refresh, 2000)
     }
-    timer = setTimeout(refresh, 1000)
-    return () => { stopped = true; clearTimeout(timer) }
-  }, [activeIds, setRows])
-  return { notice, startDynamic }
+    refresh()
+    return () => { stopped = true; controller.abort(); clearTimeout(timer) }
+  }, [canRefreshJobs, setRows])
+  return { notice, progress, experiments, refreshError, startDynamic }
 }

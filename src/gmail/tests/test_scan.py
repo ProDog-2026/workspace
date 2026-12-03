@@ -121,6 +121,7 @@ def test_detection_carries_thresholds_for_the_verdict_reason():
 
 
 def test_pdf_scan_failure_is_retried_on_next_mail_list(client, monkeypatch):
+    client.app.state.detector = artifact(probability=0.01)
     scans = []
 
     def scan(_detector, _mail):

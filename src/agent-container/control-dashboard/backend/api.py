@@ -34,6 +34,7 @@ class CreateRun(BaseModel):
     email: dict[str, str] | None = None
     temperature: float = Field(default=0.1, ge=0, le=2)
     prompt_id: str = DEFAULT_PROMPT_ID
+    summary_check_enabled: bool = True
 
 
 class PromptBody(BaseModel):
@@ -95,7 +96,8 @@ def create_dashboard_app(manager: RunManager):
             tools = json.loads(Path(__file__).with_name("tool_definitions.json").read_text(encoding="utf-8")) + mock_tool_definitions()
             return await manager.checked_launch(config, tools, body.email, body.limits, body.temperature,
                                   body.prompt_id, request_id=body.request_id,
-                                  expected_prompt_hash=body.expected_prompt_hash)
+                                  expected_prompt_hash=body.expected_prompt_hash,
+                                  summary_check_enabled=body.summary_check_enabled)
         # Manual protocol testing remains available, but credentials stay server-side.
         if body.request_id is not None or body.expected_prompt_hash is not None:
             raise RunError("request_id_and_prompt_hash_require_email", 422)
