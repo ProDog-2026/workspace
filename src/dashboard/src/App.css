@@ -257,6 +257,7 @@ th.num, td.num { text-align: right; }
 .clickable tbody tr:hover td { background: var(--hover); }
 .subj { all: unset; display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; font-weight: 500; color: var(--ink); }
 .subj:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.sender .uploaded-mail-tag { margin-inline-start: 0; }
 .clickable tbody tr:hover .subj { color: var(--brand-text); text-decoration: underline; text-underline-offset: 2px; }
 td.time { color: var(--muted); font-size: 0.7812rem; }
 /* mail list */
@@ -325,6 +326,9 @@ table.users { min-width: 640px; }
 .band.incomplete { background-image: repeating-linear-gradient(135deg, rgba(100, 116, 139, 0.1) 0 6px, transparent 6px 12px); }
 .band.incomplete .band-state, .band.failed .band-state, .band.pending .band-state { color: var(--ink-2); }
 .band.failed, .band.pending { background: var(--surface); border: 2px dashed var(--field); }
+.mail-verdict-control { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); margin-block-start: var(--space-3); font-size: 0.8125rem; }
+.mail-verdict-control p { flex-basis: 100%; }
+.mail-manual-verdict { display: block; margin-block-start: 2px; color: var(--muted); font-size: 0.6875rem; }
 
 /* info table (정보 표) */
 .info { margin-block-start: var(--space-5); border: 1px solid var(--grid); border-radius: var(--r-box); border-collapse: separate; border-spacing: 0; overflow: hidden; }
@@ -414,7 +418,7 @@ textarea.code { display: block; width: 100%; min-height: 320px; margin: 0; paddi
 textarea.code:focus { box-shadow: inset 0 0 0 2px var(--brand); }
 textarea::placeholder { color: var(--muted); }
 
-/* 그래프 줄: 일별 탐지(넓게) + 숨김 수법 */
+/* 그래프 줄: 일별 탐지(넓게) + 실시간 탐지 현황 */
 .chart-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: var(--section-gap); }
 .legend { display: flex; gap: var(--space-4); font-size: 0.75rem; font-weight: 500; color: var(--muted); }
 .legend span { display: inline-flex; align-items: center; gap: var(--space-2); }
@@ -432,14 +436,30 @@ textarea::placeholder { color: var(--muted); }
 .chart-tip div { display: flex; align-items: center; gap: var(--space-2); color: var(--muted); }
 .chart-tip i { width: 10px; height: 10px; border-radius: 2px; }
 .chart-tip span { margin-inline-start: auto; color: var(--ink); font-family: var(--mono); font-variant-numeric: tabular-nums; }
-.hb-note { margin-block-start: var(--space-4); }
 
-/* 자주 쓰인 숨김 수법 */
-.hbars { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-3); max-width: 640px; }
-.hbars li { display: grid; grid-template-columns: 96px 1fr 40px; gap: var(--space-3); align-items: center; font-size: 0.8125rem; color: var(--ink-2); }
-.hbar-track { height: 8px; border-radius: 2px; background: var(--surface-2); overflow: hidden; }
-.hbar { height: 100%; min-width: 2px; border-radius: 2px; background: var(--ink-2); }
-.hbars .num { text-align: right; font-family: var(--mono); color: var(--ink); }
+.live-scan-body { display: grid; gap: var(--space-4); }
+.live-scan-stage + .live-scan-stage { border-block-start: 1px solid var(--border); padding-block-start: var(--space-4); }
+.live-scan-stage h3 { margin: 0 0 var(--space-2); font-size: 0.875rem; font-weight: 600; }
+.live-scan-counts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); margin: 0; }
+.live-scan-counts > div { display: grid; gap: var(--space-1); padding: var(--space-3); border-radius: var(--r-box); background: var(--surface-2); }
+.live-scan-counts dt, .live-scan-message, .live-scan-extra { color: var(--muted); font-size: 0.8125rem; }
+.live-scan-counts dt { display: flex; align-items: center; gap: var(--space-2); }
+.live-scan-counts dd { margin: 0; font-variant-numeric: tabular-nums; }
+.live-scan-heartbeat {
+  flex: none;
+  inline-size: var(--space-3);
+  block-size: var(--space-3);
+  border-radius: 50%;
+  background: var(--safe-text);
+  animation: live-scan-blink 3s ease-in-out infinite;
+}
+@keyframes live-scan-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.2; }
+}
+.live-scan-mail-titles { margin: var(--space-3) 0 0; padding-inline-start: var(--space-4); list-style: disc; font-size: 0.8125rem; color: var(--ink-2); overflow-wrap: anywhere; }
+.live-scan-message, .live-scan-extra { margin-block-start: var(--space-3); }
+.live-scan-extra { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); color: var(--ink-2); }
 
 /* 로그인 */
 .login { min-block-size: 100dvh; display: grid; place-items: center; padding: var(--space-10) var(--space-4); background: var(--page); }

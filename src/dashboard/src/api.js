@@ -4,14 +4,38 @@ const DOWN = 'Gmail 모듈에 연결하지 못했어요. 대시보드(npm run de
 // 서버가 답을 못 한 경우의 오류 코드. 서버가 준 오류(authentication_required 등)와 화면에서 구분하려고 붙임
 export const UNREACHABLE = 'server_unreachable'
 
-export async function gmail(path, csrf) {
+export async function gmail(path, csrf, { method = 'POST', body: payload } = {}) {
+  const options = csrf ? { method, headers: { 'X-CSRF-Token': csrf } } : undefined
+  if (options && payload !== undefined) {
+    options.headers['Content-Type'] = 'application/json'
+    options.body = JSON.stringify(payload)
+  }
   // fetch 자체 실패 = dev 서버가 꺼짐. 502 = dev 서버는 켜졌는데 수집 서버가 꺼짐
-  const res = await fetch(path, csrf ? { method: 'POST', headers: { 'X-CSRF-Token': csrf } } : undefined)
+  const res = await fetch(path, options)
     .catch(() => { throw Object.assign(new Error(DOWN), { code: UNREACHABLE }) })
   const body = await res.json().catch(() => ({}))
   // 오류 본문이 없으면(프록시의 502 등) 수집 서버가 답하지 못한 것
   if (!res.ok) throw Object.assign(new Error(body.error?.message ?? DOWN), { code: body.error ? body.error.code : UNREACHABLE })
   return body
+}
+
+export async function updateMailVerdict(id, verdict) {
+  const { csrf_token } = await gmail('/api/session')
+  return gmail(`/api/mails/${encodeURIComponent(id)}/verdict`, csrf_token, { method: 'PUT', body: { verdict } })
+}
+
+export function toExperimentRow(job) {
+  const registered = new Date(job.created_at * 1000)
+  return {
+    id: `experiment:${job.id}`,
+    uploaded_mail: true,
+    subject: job.subject?.trim() || '(제목 없음)',
+    received_at: Number.isFinite(registered.getTime()) ? registered.toISOString() : null,
+    dynamic: job,
+    status: 'ok',
+    evidence: [],
+    missing_parts: [],
+  }
 }
 
 // 이미 로그인(Gmail 연결)된 세션인지. 재연결이 필요하면 로그인 안 된 것으로 봄. 서버가 꺼져 있으면 false
@@ -56,6 +80,7 @@ export const toRow = (m) => {
     sender: m.sender,
     subject: m.subject,
     received_at: m.received_at,
+    manual_verdict: m.manual_verdict ?? null,
     pending: !d,
     status: m.body_hash == null || d?.status === 'failed' ? 'failed' : m.truncated || missing.length ? 'incomplete' : 'ok',
     status_detail: m.body_hash == null ? '메일 본문을 가져오지 못했어요.' : d?.status === 'failed' ? '탐지 중 오류가 났어요.' : null,

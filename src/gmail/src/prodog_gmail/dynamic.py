@@ -100,6 +100,7 @@ def result_summary(result):
         }.get(limit_kind, error)
     return {
         "status": "completed" if complete else "incomplete",
+        **({"summary_check_enabled": result["summary_check_enabled"]} if type(result.get("summary_check_enabled")) is bool else {}),
         "observation": "observed" if observed else "not_observed" if complete and
             (summary_check is None or summary_check["status"] != "unknown") else "unknown",
         "counts": counts,
@@ -452,6 +453,7 @@ class DynamicService:
                     "limits": options["limits"],
                     "temperature": options["temperature"],
                     "prompt_id": options["prompt_id"],
+                    "summary_check_enabled": options.get("summary_check_enabled", True),
                 }
                 run = await self.request("POST", "/runs", payload=payload)
                 rid = run.get("run_id", "") if isinstance(run, dict) else ""

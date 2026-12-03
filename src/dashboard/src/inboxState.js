@@ -1,12 +1,26 @@
 import { UNREACHABLE } from './api.js'
+import { isActive } from './dynamicState.js'
 
-export const isPromoted = (r) =>
-  !r.pending && r.dynamic?.observation === 'observed'
+export const isPromoted = (r) => r.dynamic?.observation === 'observed'
+
+function dynamicOnlyState(job) {
+  if (isActive(job)) return 'pending'
+  if (job.status === 'completed') return job.observation === 'not_observed' ? 'unobserved' : 'incomplete'
+  return job.status === 'incomplete' ? 'incomplete' : 'failed'
+}
+
+export const MAIL_VERDICTS = ['safe', 'suspicious', 'danger']
+export const manualVerdictOf = (r) => MAIL_VERDICTS.includes(r.manual_verdict) ? r.manual_verdict : null
+export const stateOf = (r) => manualVerdictOf(r) ?? detectedStateOf(r)
 
 // 위험·의심 근거가 있으면 수집이 불완전해도 그 판정을 먼저 보여 줌.
-export function stateOf(r) {
-  if (r.pending) return r.status === 'failed' ? 'failed' : 'pending'
+export function detectedStateOf(r) {
   if (isPromoted(r)) return 'danger'
+  if (r.uploaded_mail) return dynamicOnlyState(r.dynamic)
+  if (r.pending) {
+    if (r.status === 'failed') return 'failed'
+    return r.dynamic?.source === 'gmail_manual' ? dynamicOnlyState(r.dynamic) : 'pending'
+  }
   const pdfVerdicts = (r.pdf_results ?? []).filter((p) => p.status === 'ok').map((p) => p.verdict)
   if (r.verdict === 'danger' || pdfVerdicts.includes('danger')) return 'danger'
   if (r.verdict === 'suspicious' || pdfVerdicts.includes('suspicious')) return 'suspicious'
@@ -14,7 +28,6 @@ export function stateOf(r) {
   if (r.dynamicSubmitError || ['failed', 'stopped', 'unavailable', 'not_configured'].includes(r.dynamic?.status)) return 'failed'
   if (r.dynamic?.status === 'incomplete') return 'incomplete'
   if (r.gmail_message_id) {
-    if (r.dynamic?.source === 'gmail_manual') return 'pending'
     if (!r.dynamic) return r.verdict ?? 'failed'
     if (['queued', 'submitting', 'running', 'stopping', 'unreachable'].includes(r.dynamic.status)) return 'pending'
     if (r.dynamic.status !== 'completed' || r.dynamic.observation !== 'not_observed') return 'incomplete'

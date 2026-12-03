@@ -1,11 +1,52 @@
 import { useEffect, useState } from 'react'
 import { gmail } from './api'
 
-// Gmail 연동만 실제 동작. 나머지 설정은 데모라 저장 안 됨 (실제로는 Supabase 사용자 설정 테이블)
+const PREFERENCE_PREFIX = 'prodog.settings.v1.'
+const DEFAULT_PREFERENCES = {
+  autoScan: true,
+  interval: '15',
+  dangerAlerts: true,
+  suspiciousAlerts: false,
+  report: 'weekly',
+  retention: '90',
+}
+const OPTIONS = {
+  interval: [['0', '실시간'], ['15', '15분마다'], ['60', '1시간마다']],
+  report: [['off', '받지 않음'], ['weekly', '매주 월요일']],
+  retention: [['30', '30일'], ['90', '90일'], ['365', '1년']],
+}
+
+function readPreferences() {
+  const preferences = { ...DEFAULT_PREFERENCES }
+  try {
+    for (const [name, fallback] of Object.entries(DEFAULT_PREFERENCES)) {
+      const saved = localStorage.getItem(PREFERENCE_PREFIX + name)
+      if (typeof fallback === 'boolean') {
+        if (saved === 'true' || saved === 'false') preferences[name] = saved === 'true'
+      } else if (OPTIONS[name].some(([value]) => value === saved)) {
+        preferences[name] = saved
+      }
+    }
+  } catch { /* 브라우저 저장소를 사용할 수 없으면 기본값을 표시한다. */ }
+  return preferences
+}
+
 export default function Settings() {
   const [session, setSession] = useState(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [preferences, setPreferences] = useState(readPreferences)
+  const [saveError, setSaveError] = useState(false)
+
+  const changePreference = (name, value) => {
+    setPreferences((previous) => ({ ...previous, [name]: value }))
+    try {
+      localStorage.setItem(PREFERENCE_PREFIX + name, String(value))
+      setSaveError(false)
+    } catch {
+      setSaveError(true)
+    }
+  }
 
   const run = async (job) => {
     setBusy(true)
@@ -47,7 +88,8 @@ export default function Settings() {
   return (
     <>
       <header className="page-head"><h1>설정<span className="tag">{session?.mode === 'google' ? 'Gmail 연동' : '데모'}</span></h1></header>
-      <p className="note page-note">Gmail 연동 외의 값은 데모라 저장되지 않아요.</p>
+      <p className="note page-note">Gmail 연동 외의 항목은 데모예요. 선택한 값은 이 브라우저에 저장돼요.</p>
+      {saveError && <p className="note page-note" role="alert">선택한 값을 브라우저에 저장하지 못했어요.</p>}
 
       <section className="panel settings">
         <table className="form-table">
@@ -84,37 +126,35 @@ export default function Settings() {
             </tr>
             <tr>
               <th scope="row">자동 검사</th>
-              <td><label className="sw"><input type="checkbox" role="switch" defaultChecked />새 메일이 오면 바로 검사</label></td>
+              <td><label className="sw"><input type="checkbox" role="switch" checked={preferences.autoScan}
+                onChange={(e) => changePreference('autoScan', e.target.checked)} />새 메일이 오면 바로 검사</label></td>
             </tr>
             <tr>
               <th scope="row"><label htmlFor="set-interval">검사 주기</label></th>
-              <td><select id="set-interval" defaultValue="15">
-                <option value="0">실시간</option>
-                <option value="15">15분마다</option>
-                <option value="60">1시간마다</option>
+              <td><select id="set-interval" value={preferences.interval} onChange={(e) => changePreference('interval', e.target.value)}>
+                {OPTIONS.interval.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select></td>
             </tr>
             <tr>
               <th scope="row">위험 메일 알림</th>
-              <td><label className="sw"><input type="checkbox" role="switch" defaultChecked />위험 메일을 찾으면 팝업 알림</label></td>
+              <td><label className="sw"><input type="checkbox" role="switch" checked={preferences.dangerAlerts}
+                onChange={(e) => changePreference('dangerAlerts', e.target.checked)} />위험 메일을 찾으면 팝업 알림</label></td>
             </tr>
             <tr>
               <th scope="row">의심 메일 알림</th>
-              <td><label className="sw"><input type="checkbox" role="switch" />의심 메일도 팝업 알림</label></td>
+              <td><label className="sw"><input type="checkbox" role="switch" checked={preferences.suspiciousAlerts}
+                onChange={(e) => changePreference('suspiciousAlerts', e.target.checked)} />의심 메일도 팝업 알림</label></td>
             </tr>
             <tr>
               <th scope="row"><label htmlFor="set-report">주간 리포트</label></th>
-              <td><select id="set-report" defaultValue="weekly">
-                <option value="off">받지 않음</option>
-                <option value="weekly">매주 월요일</option>
+              <td><select id="set-report" value={preferences.report} onChange={(e) => changePreference('report', e.target.value)}>
+                {OPTIONS.report.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select></td>
             </tr>
             <tr>
               <th scope="row"><label htmlFor="set-keep">기록 보관 기간</label></th>
-              <td><select id="set-keep" defaultValue="90">
-                <option value="30">30일</option>
-                <option value="90">90일</option>
-                <option value="365">1년</option>
+              <td><select id="set-keep" value={preferences.retention} onChange={(e) => changePreference('retention', e.target.value)}>
+                {OPTIONS.retention.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select></td>
             </tr>
           </tbody>

@@ -1,10 +1,9 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { gmail, toRow } from './api'
-import { TYPES } from './rules'
+import { gmail, toRow, updateMailVerdict } from './api'
 import { inboxState } from './inboxState'
 import { Mark, STATES, StatePanel, bySeverity, stateOf } from './ui'
-import { MailDrawer, MailTable, shortType } from './Verdict'
+import { MailDrawer, MailTable } from './Verdict'
 import useDynamicInbox from './useDynamicInbox'
 
 const dayStart = (daysAgo) => {
@@ -37,14 +36,50 @@ export default function Dashboard({ onReload }) {
   const [error, setError] = useState(null)
   const [next, setNext] = useState(null) // Gmail 다음 페이지 토큰. 없으면 끝
   const [more, setMore] = useState({ busy: false, error: '' })
-  const { notice: dynamicNotice, startDynamic } = useDynamicInbox(scans, setScans)
+  const [staticProgress, setStaticProgress] = useState(null)
+  const verdictWrites = useRef(new Set())
+  const { notice: dynamicNotice, progress: dynamicProgress, experiments, refreshError, startDynamic } = useDynamicInbox(scans, setScans)
+  const loadingMails = (!error && scans === null) || more.busy
 
-  const load = (token) => gmail(`/api/mails?limit=${LIMIT}` + (token ? `&page_token=${encodeURIComponent(token)}` : ''))
-    .then((d) => {
-      setScans((prev) => [...new Map([...(prev ?? []), ...d.messages.map(toRow)].map((row) => [row.id, row])).values()])
-      setNext(d.next_page_token)
+  const load = async (token) => {
+    setStaticProgress(null)
+    const d = await gmail(`/api/mails?limit=${LIMIT}` + (token ? `&page_token=${encodeURIComponent(token)}` : ''))
+    const incoming = d.messages.map(toRow)
+    setScans((prev) => {
+      const byId = new Map((prev ?? []).map((row) => [row.id, row]))
+      for (const row of incoming) {
+        const current = byId.get(row.id)
+        // 추가 페이지의 중복 행이 기존 메일에 방금 저장한 판정을 덮어쓰지 않도록 한다.
+        byId.set(row.id, current ? { ...row, manual_verdict: current.manual_verdict } : row)
+      }
+      return [...byId.values()]
     })
+    setNext(d.next_page_token)
+  }
+  const saveVerdict = async (id, verdict) => {
+    const pending = verdictWrites.current
+    if (pending.has(id)) throw new Error('이전 판정을 저장 중이에요. 잠시 후 다시 시도해 주세요.')
+    pending.add(id)
+    try {
+      const { manual_verdict } = await updateMailVerdict(id, verdict)
+      setScans((prev) => prev?.map((row) => row.id === id ? { ...row, manual_verdict } : row) ?? prev)
+    } finally {
+      pending.delete(id)
+    }
+  }
   useEffect(() => { load().catch(setError) }, [])
+  useEffect(() => {
+    if (!loadingMails) return
+    let stopped = false, timer
+    const refresh = async () => {
+      const progress = await gmail('/api/static-scan/status').catch(() => null)
+      if (stopped) return
+      setStaticProgress(progress)
+      timer = setTimeout(refresh, 500)
+    }
+    refresh()
+    return () => { stopped = true; clearTimeout(timer) }
+  }, [loadingMails])
   // 처음부터 다시: 이전 목록을 비워 불러오는 동안 옛 결과가 새 결과처럼 보이지 않게 함
   const reload = () => { setError(null); setScans(null); setNext(null); onReload?.(); load().catch(setError) }
   const loadMore = () => {
@@ -52,35 +87,36 @@ export default function Dashboard({ onReload }) {
     load(next).then(() => setMore({ busy: false, error: '' }), (e) => setMore({ busy: false, error: e.message }))
   }
 
-  const state = inboxState(error, scans)
+  const results = scans && [...scans, ...experiments]
+  const state = inboxState(error, results)
+  const staticCounts = loadingMails ? staticProgress : { running: 0, waiting: 0 }
+  const liveScanPanel = <LiveScanPanel staticCounts={staticCounts} dynamicProgress={dynamicProgress} refreshError={refreshError} />
   if (state) {
     const { action } = state
     return (
       <>
         <header className="page-head"><h1>대시보드</h1></header>
-        <section className="panel">
-          <StatePanel title={state.title} busy={state.kind === 'loading'} action={!action ? null
-            : action.href ? <a className="btn primary" href={action.href}>{action.label}</a>
-            : <button type="button" className="btn" onClick={reload}>{action.label}</button>}>
-            {state.body}
-          </StatePanel>
-        </section>
+        {(state.kind === 'loading' || state.kind === 'empty') && liveScanPanel}
+        {state.kind !== 'loading' && (
+          <section className="panel">
+            <StatePanel title={state.title} action={!action ? null
+              : action.href ? <a className="btn primary" href={action.href}>{action.label}</a>
+              : <button type="button" className="btn" onClick={reload}>{action.label}</button>}>
+              {state.body}
+            </StatePanel>
+          </section>
+        )}
       </>
     )
   }
 
-  // days = null 이면 전체 기간 = 지금까지 불러온 메일 전부 (더 오래된 메일은 '더 불러오기'로 이어 받음)
-  const cur = days ? between(scans, dayStart(days - 1), dayStart(-1)) : scans
+  // 받은 메일은 수신일, 직접 올린 메일은 실험 등록일을 조회 기간에 사용한다.
+  const cur = days ? between(results, dayStart(days - 1), dayStart(-1)) : results
   const period = days ? `최근 ${days}일` : '전체 기간'
   // 그래프 칸 수: 전체면 가장 오래된 메일 날짜부터 오늘까지. ponytail: 막대가 너무 가늘어지지 않게 최대 90일
-  const oldest = Math.min(...scans.filter((r) => r.received_at).map((r) => new Date(r.received_at)))
+  const oldest = Math.min(...results.filter((r) => r.received_at).map((r) => new Date(r.received_at)))
   const span = days ?? Math.min(90, Math.max(7, Math.ceil((dayStart(-1) - oldest) / 86400000)))
   const matched = cur.filter((r) => FILTERS[filter].states.includes(stateOf(r))).sort(bySeverity)
-  const typeCounts = Object.keys(TYPES)
-    .map((key) => ({ key, label: shortType(key), n: cur.filter((r) => r.types.includes(key)).length }))
-    .filter((d) => d.n > 0)
-    .sort((a, b) => b.n - a.n)
-    .slice(0, 5)
   const daily = Array.from({ length: span }, (_, i) => {
     const from = dayStart(span - 1 - i)
     const rows = between(cur, from, dayStart(span - 2 - i))
@@ -94,6 +130,8 @@ export default function Dashboard({ onReload }) {
     }
   })
   const flaggedTotal = countOf(cur, 'danger', 'suspicious')
+  const unobservedTotal = countOf(cur, 'unobserved')
+  const selectedRow = selected && (results.find((r) => r.id === selected.id) ?? selected)
 
   return (
     <>
@@ -125,7 +163,7 @@ export default function Dashboard({ onReload }) {
             <button key={k} type="button" className="stat" aria-pressed={filter === k} onClick={() => setFilter(k)}>
               <span className="stat-label">{STATES[k] && <Mark v={k} size={14} />}{FILTERS[k].label}</span>
               <span className={`stat-num${n > 0 && (k === 'danger' || k === 'suspicious') ? ` alert-${k}` : ''}`}>{n}<small>건</small></span>
-              {k === 'all' && <span className="stat-sub">정상 {countOf(cur, 'safe')}건</span>}
+              {k === 'all' && <span className="stat-sub">정상 {countOf(cur, 'safe')}건{unobservedTotal > 0 && ` · 미관찰 ${unobservedTotal}건`}</span>}
             </button>
           )
         })}
@@ -140,23 +178,13 @@ export default function Dashboard({ onReload }) {
           </div>
           <div className="panel-body"><DailyChart data={daily} /></div>
         </div>
-        <div className="panel">
-          <div className="panel-head">
-            <h2>자주 쓰인 숨김 수법</h2>
-          </div>
-          <div className="panel-body">
-            {typeCounts.length
-              ? <TypeBars data={typeCounts} />
-              : <p className="muted">{period} 동안 찾은 숨김 수법이 없어요.</p>}
-            <p className="note hb-note">메일 1건에 수법이 여러 개일 수 있어요.</p>
-          </div>
-        </div>
+        {liveScanPanel}
       </section>
 
       <section className="panel">
         <div className="panel-head">
           <h2>{FILTERS[filter].label} 메일<span className="count">총 <b>{matched.length}</b>건</span></h2>
-          <span className="note">받은편지함 최신 {scans.length}건 중</span>
+          {experiments.length === 0 && <span className="note">받은편지함 최신 {scans.length}건 중</span>}
         </div>
         <MailTable
           rows={matched}
@@ -173,7 +201,8 @@ export default function Dashboard({ onReload }) {
         )}
       </section>
 
-      {selected && <MailDrawer r={scans.find((r) => r.id === selected.id) ?? selected}
+      {selectedRow && <MailDrawer r={selectedRow}
+        onSaveVerdict={selectedRow.gmail_message_id ? saveVerdict : undefined}
         onStartDynamic={startDynamic} onClose={() => setSelected(null)} />}
     </>
   )
@@ -235,17 +264,64 @@ function Sparkline({ data }) {
   )
 }
 
-function TypeBars({ data }) {
-  const max = data[0].n
+function LiveScanPanel({ staticCounts, dynamicProgress, refreshError }) {
   return (
-    <ul className="hbars">
-      {data.map((d) => (
-        <li key={d.key}>
-          <span>{d.label}</span>
-          <div className="hbar-track"><div className="hbar" style={{ width: `${(d.n / max) * 100}%` }} /></div>
-          <span className="num">{d.n}건</span>
-        </li>
+    <section className="panel" aria-labelledby="live-scan-title">
+      <div className="panel-head">
+        <div>
+          <h2 id="live-scan-title">실시간 탐지 현황</h2>
+          <p className="panel-desc">동적 검사는 실행 내역 전체 기준</p>
+        </div>
+      </div>
+      <div className="panel-body live-scan-body">
+        <div className="live-scan-stage">
+          <h3>정적 검사</h3>
+          <div role="status">
+            <ScanCounts running={staticCounts?.running} waiting={staticCounts?.waiting} />
+          </div>
+        </div>
+        <div className="live-scan-stage">
+          <h3>동적 검사</h3>
+          <DynamicScanStatus progress={dynamicProgress} refreshError={refreshError} />
+        </div>
+      </div>
+    </section>
+  )
+}
+
+function ScanCounts({ running, waiting, waitingLabel = '대기 중', refreshError }) {
+  return (
+    <dl className="live-scan-counts">
+      {[['진행 중', running, running > 0 && !refreshError], [waitingLabel, waiting]].map(([label, n, active]) => (
+        <div key={label}>
+          <dt>{label}{active && <span className="live-scan-heartbeat" aria-hidden="true" />}</dt>
+          <dd className="stat-num">{n == null ? <span aria-label="확인 중">—</span> : <>{n}<small>건</small></>}</dd>
+        </div>
       ))}
-    </ul>
+    </dl>
+  )
+}
+
+function DynamicScanStatus({ progress, refreshError }) {
+  const { running, waiting, stopping, unreachable, runningMails = [] } = progress ?? {}
+  const active = running + waiting + stopping + unreachable
+  let message = '동적 검사 상태를 확인 중이에요.'
+  if (refreshError) message = progress ? '갱신이 지연되어 마지막으로 확인한 상태를 표시하고 있어요.' : '동적 검사 상태를 확인하지 못했어요.'
+  else if (progress) message = active ? '' : '확인된 대기·진행 작업이 없어요.'
+
+  return (
+    <div role="status">
+      <ScanCounts running={running} waiting={waiting} waitingLabel="대기·준비" refreshError={refreshError} />
+      {!refreshError && runningMails.length > 0 && (
+        <ul className="live-scan-mail-titles" aria-label="검사 중인 메일 제목">
+          {runningMails.map(({ id, subject }) => <li key={id}>{subject}</li>)}
+        </ul>
+      )}
+      {(stopping > 0 || unreachable > 0) && <p className="live-scan-extra">
+        {stopping > 0 && <span>중지 처리 중 {stopping}건</span>}
+        {unreachable > 0 && <span>연결 확인 필요 {unreachable}건</span>}
+      </p>}
+      {message && <p className="live-scan-message">{message}</p>}
+    </div>
   )
 }

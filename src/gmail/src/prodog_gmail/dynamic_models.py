@@ -39,6 +39,7 @@ class DynamicLimits(BaseModel):
 class DynamicSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     auto_submit: bool = True
+    summary_check_enabled: bool = True
     base_url: str = "http://host.docker.internal:11434"
     model: str = Field(default="", max_length=200)
     prompt_id: str = Field(default="MAIL_SUMMARY_V2", pattern=r"^[A-Za-z0-9_.-]{1,40}$")
