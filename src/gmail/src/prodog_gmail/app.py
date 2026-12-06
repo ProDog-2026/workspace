@@ -5,6 +5,7 @@ import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -12,6 +13,7 @@ from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict
 
 from .config import Settings, get_settings
 from .demo import demo_messages
@@ -31,6 +33,30 @@ STATIC = Path(__file__).parent / "static"
 MESSAGE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 
 
+class ManualVerdictInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    verdict: Literal['safe', 'suspicious', 'danger'] | None
+
+
+def select_mail_dynamic_job(jobs, message_id, body_hash):
+    """Keep confirmed observations, then prefer linked automatic jobs and newer runs."""
+    if not body_hash:
+        return None
+    latest_by_id = {}
+    for job in jobs:
+        if (job.get("source") not in {"gmail", "gmail_manual"}
+                or job.get("mail_id") != message_id or job.get("body_hash") != body_hash):
+            continue
+        previous = latest_by_id.get(job["id"])
+        if previous is None or job["updated_at"] > previous["updated_at"]:
+            latest_by_id[job["id"]] = job
+    return max(latest_by_id.values(), default=None, key=lambda job: (
+        job.get("observation") == "observed",
+        job.get("source") == "gmail",
+        job["created_at"],
+    ))
+
+
 def create_app(settings: Settings | None = None, transport=None, dynamic_transport=None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(application: FastAPI):
@@ -39,6 +65,9 @@ def create_app(settings: Settings | None = None, transport=None, dynamic_transpo
         application.state.store = Store(config)
         application.state.rates = defaultdict(deque)
         application.state.owner_locks = defaultdict(asyncio.Lock)
+        application.state.static_scan_lock = asyncio.Lock()
+        application.state.static_scan_counts = {}
+        application.state.static_scan_tasks = set()
         application.state.detector = load_detector(config.detector_model_path)
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(20, connect=10),
@@ -310,7 +339,47 @@ def create_app(settings: Settings | None = None, transport=None, dynamic_transpo
             )
         return parsed
 
-    async def load_page(current: dict, limit: int, page_token: str | None):
+    async def run_static_scan(detector, parsed, secret):
+        # The worker owns the lock and counters until the thread really finishes,
+        # even if the HTTP request awaiting it is cancelled.
+        async def work():
+            counts = None
+            if secret is not None:
+                counts = application.state.static_scan_counts.setdefault(
+                    secret, {"running": 0, "waiting": 0}
+                )
+                counts["waiting"] += 1
+            acquired = False
+            try:
+                async with application.state.static_scan_lock:
+                    acquired = True
+                    if counts is not None:
+                        counts["waiting"] -= 1
+                        counts["running"] += 1
+                    try:
+                        return await asyncio.to_thread(scan_mail, detector, parsed)
+                    finally:
+                        if counts is not None:
+                            counts["running"] -= 1
+            finally:
+                if counts is not None:
+                    if not acquired:
+                        counts["waiting"] -= 1
+                    if not counts["waiting"] and not counts["running"]:
+                        application.state.static_scan_counts.pop(secret, None)
+
+        task = asyncio.create_task(work())
+        application.state.static_scan_tasks.add(task)
+
+        def finish(completed):
+            application.state.static_scan_tasks.discard(completed)
+            if not completed.cancelled():
+                completed.exception()  # Also consume failures after the request was cancelled.
+
+        task.add_done_callback(finish)
+        return await asyncio.shield(task)
+
+    async def load_page(current: dict, limit: int, page_token: str | None, secret=None):
         if current["mode"] == "demo":
             try:
                 start = int(page_token or "0")
@@ -344,7 +413,10 @@ def create_app(settings: Settings | None = None, transport=None, dynamic_transpo
                 try:
                     parsed = await get_mail(current, message_id, save_metadata=False)
                     metadata = mail_metadata(parsed)
-                    detection = scan_mail(detector, parsed)
+                    detection = (
+                        await run_static_scan(detector, parsed, secret)
+                        if detector is not None else None
+                    )
                     store.save_metadata(current["account_id"], metadata)
                     if cacheable_detection(detection):
                         store.save_scan(current["account_id"], message_id, key, detection)
@@ -374,6 +446,9 @@ def create_app(settings: Settings | None = None, transport=None, dynamic_transpo
                     }
 
         messages = await asyncio.gather(*(fetch(mid) for mid in ids))
+        manual_verdicts = store.manual_verdicts(current["account_id"], ids)
+        for message in messages:
+            message["manual_verdict"] = manual_verdicts.get(message["id"])
         return {
             "messages": messages,
             "next_page_token": next_token,
@@ -388,7 +463,13 @@ def create_app(settings: Settings | None = None, transport=None, dynamic_transpo
     ):
         secret, current = session(request, required=True)
         limit_requests(secret, "list", 30)
-        return await load_page(current, limit, page_token)
+        return await load_page(current, limit, page_token, secret)
+
+    @application.get("/api/static-scan/status")
+    async def static_scan_status(request: Request):
+        secret, _ = session(request, required=True)
+        limit_requests(secret, "static_scan_status", 300)
+        return dict(application.state.static_scan_counts.get(secret, {"running": 0, "waiting": 0}))
 
     @application.post("/api/scan/file")
     async def scan_uploaded_file(request: Request, body: FileScanInput):
@@ -404,12 +485,7 @@ def create_app(settings: Settings | None = None, transport=None, dynamic_transpo
 
     def latest_dynamic(owner, message_id, body_hash):
         service = application.state.dynamic
-        matches = [
-            j for j in service.db.listing(owner)
-            if j.get("mail_id") == message_id and j.get("body_hash") == body_hash
-        ]
-        job = next((j for j in matches if j.get("source") == "gmail"),
-                   matches[0] if matches else None)
+        job = select_mail_dynamic_job(service.db.listing(owner), message_id, body_hash)
         return service.db.public(job)
 
     cancel_dynamic = install_dynamic_routes(application, session, csrf, limit_requests, get_mail)
@@ -441,6 +517,22 @@ def create_app(settings: Settings | None = None, transport=None, dynamic_transpo
         session(request, required=True)
         parsed.pop("pdf_texts", None)
         return parsed
+
+    @application.put("/api/mails/{message_id}/verdict")
+    async def set_mail_verdict(request: Request, message_id: str, body: ManualVerdictInput):
+        secret, _ = csrf(request)
+        _, current = session(request, required=True)
+        limit_requests(secret, "manual_verdict", 90)
+        if not MESSAGE_ID.fullmatch(message_id):
+            raise ConnectorError("invalid_message_id", "메일 ID를 확인하세요.", 400)
+        async with application.state.owner_locks[current["account_id"]]:
+            _, current = session(request, required=True)
+            saved = application.state.store.set_manual_verdict(
+                current["account_id"], message_id, body.verdict
+            )
+            if not saved:
+                raise ConnectorError("mail_not_found", "메일을 찾을 수 없습니다.", 404)
+        return {"manual_verdict": body.verdict}
 
     @application.post("/api/disconnect")
     async def disconnect(request: Request):

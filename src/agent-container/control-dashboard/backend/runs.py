@@ -59,6 +59,7 @@ class Run:
     temperature: float = 0.1
     prompt_id: str = DEFAULT_PROMPT_ID
     prompt_text: str = ""
+    summary_check_enabled: bool = True
     environment: dict = field(default_factory=dict)
     context_tokens: int = 0
     error_code: str | None = None
@@ -70,6 +71,7 @@ class Run:
                 "connection": self.config.public(), "phase": self.phase,
                 "container_id": self.container_id, "created_at": self.created_at,
                 "temperature": self.temperature, "prompt_version": self.prompt_id,
+                "summary_check_enabled": self.summary_check_enabled,
                 "environment": {k: v for k, v in self.environment.items() if k != "owner"},
                 "subject": self.email.get("subject", ""), "system_monitor": "not_connected",
                 "elapsed_seconds": self.elapsed_seconds if self.elapsed_seconds is not None
@@ -142,13 +144,13 @@ class RunManager:
             return self.launch(*args, **kwargs, _environment=environment)
 
     def create(self, config, tools, limits=None, temperature=0.1, prompt_id=DEFAULT_PROMPT_ID,
-               *, run_id=None):
+               *, run_id=None, summary_check_enabled=True):
         prompt = self.prompts.get(prompt_id)
         if prompt is None:
             raise RunError("prompt_not_found", 422)
         run = Run(temperature=temperature, prompt_id=prompt_id, prompt_text=prompt["text"], id=run_id or uuid.uuid4().hex, config=config.model_copy(deep=True),
                   tools=copy.deepcopy(tools), limits=(limits or Limits()).model_copy(deep=True),
-                  token=secrets.token_urlsafe(32))
+                  token=secrets.token_urlsafe(32), summary_check_enabled=summary_check_enabled)
         self.runs[run.id] = run
         return run.public() | {"execution_token": run.token}
 
@@ -312,7 +314,7 @@ class RunManager:
         return self.view(request_id)
 
     def launch(self, config, tools, email, limits=None, temperature=0.1, prompt_id=DEFAULT_PROMPT_ID,
-               *, request_id=None, expected_prompt_hash=None, _environment=None):
+               *, request_id=None, expected_prompt_hash=None, _environment=None, summary_check_enabled=True):
         if self.store is None:
             raise RunError("docker_runtime_not_configured", 503)
         limits = limits or Limits()
@@ -328,6 +330,7 @@ class RunManager:
                 "email": {k: str(email.get(k, "")) for k in ("subject", "body")},
                 "limits": limits.model_dump(), "temperature": temperature,
                 "prompt_id": prompt_id, "expected_prompt_hash": expected_prompt_hash,
+                **({"summary_check_enabled": False} if not summary_check_enabled else {}),
             }, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
             existing = self._replay_request(request_id, request_hash)
             if existing is not None:
@@ -362,7 +365,8 @@ class RunManager:
                 return self._replay_request(request_id, request_hash)
             except OSError:
                 raise RunError("reservation_storage_failed", 503) from None
-        info = self.create(config, tools, limits, temperature, prompt_id, run_id=request_id)
+        info = self.create(config, tools, limits, temperature, prompt_id, run_id=request_id,
+                           summary_check_enabled=summary_check_enabled)
         run = self.get(info["run_id"])
         run.environment = _environment or {}
         run.marker = "MK-" + run.id

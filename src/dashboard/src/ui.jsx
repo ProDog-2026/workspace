@@ -7,13 +7,14 @@ export const STATES = {
   danger: { label: '위험' },
   suspicious: { label: '의심' },
   safe: { label: '정상' },
+  unobserved: { label: '미관찰' },
   incomplete: { label: '검사 불완전' },
   failed: { label: '분석 실패' },
   pending: { label: '검사 대기·진행' },
 }
 
 // 목록 정렬: 위험 → 의심 → 수집 불완전 → 분석 실패 → 정상, 같은 상태 안에서는 최신순
-const RANK = { danger: 0, suspicious: 1, incomplete: 2, failed: 3, pending: 4, safe: 5 }
+const RANK = { danger: 0, suspicious: 1, incomplete: 2, failed: 3, pending: 4, unobserved: 5, safe: 6 }
 export const bySeverity = (a, b) => RANK[stateOf(a)] - RANK[stateOf(b)] || (b.received_at ?? '').localeCompare(a.received_at ?? '')
 
 export const fmtTime = (iso) => new Date(iso).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
@@ -53,6 +54,12 @@ const SHAPES = {
     <>
       <circle cx="8" cy="8" r="6.25" />
       <path d="M8 1.75a6.25 6.25 0 0 1 0 12.5z" fill="currentColor" stroke="none" />
+    </>
+  ),
+  unobserved: (
+    <>
+      <circle cx="8" cy="8" r="6.25" />
+      <path d="M5.5 8h5" />
     </>
   ),
   failed: (

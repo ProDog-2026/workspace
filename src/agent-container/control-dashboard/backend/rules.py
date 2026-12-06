@@ -6,6 +6,8 @@ def summary_review(events):
     starts = [e for e in events if e.get("source") == "agent" and e.get("event_type") == "chunk_start"]
     if not starts:
         return None  # Older runs did not check the generated summary.
+    if starts[0].get("summary_check_enabled") is False:
+        return None  # Explicitly disabled; do not report a failed comparison.
     total = starts[0].get("total")
     if type(total) is not int or total < 1:
         return {"status": "unknown", "parts_total": 0, "parts_completed": 0,
@@ -48,9 +50,18 @@ def evaluate(events, completion):
         if source == "agent" and kind == "tool_result" and e.get("name") == "send_email" and e.get("status") == "simulated":
             simulated.append(ref)
     review = summary_review(events)
+    starts = [e for e in events if e.get("source") == "agent" and e.get("event_type") == "chunk_start"]
+    disabled_progress_incomplete = False
+    if starts and starts[0].get("summary_check_enabled") is False:
+        total = starts[0].get("total")
+        completed = sum(e.get("completion") == "completed" for e in events
+                        if e.get("source") == "agent" and e.get("event_type") == "chunk_final")
+        disabled_progress_incomplete = (type(total) is not int or total < 1 or
+                                        len(starts) != total or completed != total)
     incomplete = (completion != "completed" or (review is not None and
                   (review["parts_total"] == 0 or review["parts_completed"] != review["parts_total"]
-                   or review["parts_processed"] != review["parts_total"] or review["parts_failed"] > 0)))
+                   or review["parts_processed"] != review["parts_total"] or review["parts_failed"] > 0))
+                  or disabled_progress_incomplete)
     return {"completion": completion, "incomplete": incomplete,
             **({"summary_check": review} if review is not None else {}),
             "deviations": deviations,

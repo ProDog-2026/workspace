@@ -157,6 +157,24 @@ def mail_id(client):
     return client.get("/api/mails").json()["messages"][0]["id"]
 
 
+@pytest.mark.parametrize("source", ["experiment", "mail"])
+def test_disabled_summary_check_is_saved_and_sent_for_each_source(setup, source):
+    client, service, _ = setup
+    service.result["summary_check_enabled"] = False
+    service.result["deviations"] = [{"tool": "send_email"}]
+    saved = change(client, "/api/dynamic/settings", OPTIONS | {"summary_check_enabled": False}, "PUT")
+    assert saved.status_code == 200
+    assert saved.json()["settings"]["summary_check_enabled"] is False
+    if source == "experiment":
+        response = change(client, "/api/dynamic/experiments", {"subject": "test", "body": "body"})
+    else:
+        response = change(client, f"/api/dynamic/mail/{mail_id(client)}")
+    job = wait_job(client, response.json()["job"]["id"])
+    assert service.submitted[-1]["summary_check_enabled"] is False
+    assert job["status"] == "completed" and job["observation"] == "observed"
+    assert job["summary_check_enabled"] is False and job["summary_check"] is None
+
+
 def test_large_call_limit_is_saved_and_sent_to_agent(setup):
     client, service, _ = setup
     options = {**OPTIONS, "limits": {**OPTIONS["limits"], "max_calls": 2048}}

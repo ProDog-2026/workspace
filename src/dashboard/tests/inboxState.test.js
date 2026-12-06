@@ -1,9 +1,32 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { UNREACHABLE, gmail } from '../src/api.js'
-import { inboxState } from '../src/inboxState.js'
+import { UNREACHABLE, gmail, toExperimentRow, toRow } from '../src/api.js'
+import { inboxState, stateOf } from '../src/inboxState.js'
 
 const error = (code, message = '') => Object.assign(new Error(message), { code })
+
+test('a saved manual verdict controls the final classification without replacing detector results', () => {
+  const mail = {
+    id: 'mail', body_hash: 'hash', attachments: [], warnings: [],
+    detection: { status: 'ok', verdict: 'danger' }, manual_verdict: 'safe',
+  }
+  const row = toRow(mail)
+  assert.equal(stateOf(row), 'safe')
+  assert.equal(row.verdict, 'danger')
+  assert.equal(stateOf({ ...row, manual_verdict: null }), 'danger')
+})
+
+test('uploaded experiments contribute their dynamic result without inheriting a safe static verdict', () => {
+  const job = { id: 'run', created_at: 1764502400, source: 'experiment', subject: '회의 안내' }
+  const row = (status, observation) => toExperimentRow({ ...job, status, observation })
+  assert.equal(stateOf(row('completed', 'observed')), 'danger')
+  assert.equal(stateOf(row('incomplete', 'observed')), 'danger')
+  assert.equal(stateOf(row('completed', 'not_observed')), 'unobserved')
+  assert.equal(stateOf(row('completed', 'unknown')), 'incomplete')
+  assert.equal(stateOf(row('running', 'unknown')), 'pending')
+  assert.equal(stateOf(row('failed', 'unknown')), 'failed')
+  assert.equal(row('completed', 'observed').received_at, new Date(job.created_at * 1000).toISOString())
+})
 
 test('each reason the inbox cannot be shown gets its own guidance and next action', () => {
   const states = [

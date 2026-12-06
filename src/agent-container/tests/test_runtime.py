@@ -54,7 +54,8 @@ def test_runtime_keeps_container_and_passes_token_only_through_stdin(monkeypatch
         networks=types.SimpleNamespace(get=lambda name:types.SimpleNamespace(id="network-id",attrs={"Internal":True})),close=lambda:None)
     monkeypatch.setattr(docker,"from_env",lambda **kw:client)
     manager=RunManager(LLMAdapter(None))
-    created=manager.create(ConnectionConfig(base_url="http://ollama",model="test"),[], Limits(max_calls=7))
+    created=manager.create(ConnectionConfig(base_url="http://ollama",model="test"),[], Limits(max_calls=7),
+                           summary_check_enabled=False)
     run=manager.get(created["run_id"]);run.email={"body":"test"};run.marker="MK-test"
     run.environment={"ready":True,"network_id":"network-id","image_id":"sha256:tested-image","owner":"synthetic-owner"}
     events=[]
@@ -70,6 +71,7 @@ def test_runtime_keeps_container_and_passes_token_only_through_stdin(monkeypatch
     assert events[-1]["completion"] == "completed"
     assert json.loads(sent[0])["token"]==created["execution_token"]
     assert json.loads(sent[0])["limits"]["max_calls"] == 7
+    assert json.loads(sent[0])["summary_check_enabled"] is False
     assert not c.removed
 
 
