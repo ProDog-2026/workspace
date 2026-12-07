@@ -20,6 +20,9 @@ class Settings(BaseSettings):
     app_base_url: str = "http://127.0.0.1:8765"
     # Where OAuth callbacks return. Empty keeps this module's own page (/).
     dashboard_url: str = ""
+    public_https_enabled: bool = False
+    # Exact HTTPS tunnel origin accepted in addition to the browser-facing origin.
+    tunnel_base_url: str = ""
     google_client_id: str = ""
     google_client_secret: SecretStr = SecretStr("")
     token_encryption_key: SecretStr
@@ -39,14 +42,19 @@ class Settings(BaseSettings):
         self.dynamic_service_url = local_url(self.dynamic_service_url)
         if self.app_mode not in {"demo", "google"}:
             raise ValueError("APP_MODE must be demo or google")
-        for name in ("app_base_url", "dashboard_url"):
+        for name in ("app_base_url", "dashboard_url", "tunnel_base_url"):
             value = getattr(self, name)
-            if name == "dashboard_url" and not value:
+            if name != "app_base_url" and not value:
                 continue
             url = urlsplit(value)
             if (
-                url.scheme != "http"
-                or url.hostname not in {"127.0.0.1", "localhost"}
+                not url.hostname
+                or "*" in url.netloc
+                or not (
+                    (self.public_https_enabled and url.scheme == "https")
+                    or (name != "tunnel_base_url" and url.scheme == "http"
+                        and url.hostname in {"127.0.0.1", "localhost"})
+                )
                 or url.username
                 or url.password
                 or url.path not in {"", "/"}
@@ -54,7 +62,7 @@ class Settings(BaseSettings):
                 or url.fragment
             ):
                 raise ValueError(
-                    f"This local prototype requires a loopback http {name.upper()}"
+                    f"{name.upper()} requires an HTTPS origin or local loopback HTTP origin"
                 )
             setattr(self, name, value.rstrip("/"))
         try:

@@ -135,7 +135,7 @@ def create_app(settings: Settings | None = None, transport=None, dynamic_transpo
             secret,
             max_age=application.state.settings.session_ttl_seconds,
             httponly=True,
-            secure=False,
+            secure=application.state.settings.app_base_url.startswith("https://"),
             samesite="lax",
             path="/",
         )
@@ -185,10 +185,14 @@ def create_app(settings: Settings | None = None, transport=None, dynamic_transpo
 
     @application.middleware("http")
     async def protect_local_app(request: Request, call_next):
-        expected = urlsplit(application.state.settings.app_base_url).netloc
-        if request.headers.get("host", "").lower() != expected.lower():
+        config = application.state.settings
+        allowed_hosts = {
+            urlsplit(origin).netloc.lower()
+            for origin in (config.app_base_url, config.tunnel_base_url) if origin
+        }
+        if request.headers.get("host", "").lower() not in allowed_hosts:
             return JSONResponse(
-                {"error": {"code": "invalid_host", "message": "설정된 로컬 주소로 접속하세요."}},
+                {"error": {"code": "invalid_host", "message": "설정된 서비스 주소로 접속하세요."}},
                 status_code=400,
             )
         _, current = session(request)
