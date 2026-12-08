@@ -124,7 +124,7 @@ const PDF_STATUS = {
 }
 
 // 동적 검사 요약. 예시 메일(r.title)에는 안 붙임
-function DynamicSection({ r, onStartDynamic }) {
+function DynamicSection({ r, onStartDynamic, isAdmin }) {
   const job = r.dynamic
   const { phase, label, note, runnable } = dynamicStatus(r)
   const manual = job?.source === 'gmail_manual'
@@ -151,8 +151,8 @@ function DynamicSection({ r, onStartDynamic }) {
       </table>
       {canStart && onStartDynamic && <p className="dyn-link"><button type="button" className="btn" disabled={r.dynamicSubmitting}
         onClick={() => onStartDynamic(r)}>{r.dynamicSubmitting ? '등록 중…' : '이 메일 동적 검사 시작'}</button></p>}
-      {job ? <p className="dyn-link"><a href={`#/dynamic?job=${encodeURIComponent(job.id)}`}>동적 검사 결과·근거 자세히 보기</a></p>
-        : runnable && <p className="dyn-link"><a href="#/dynamic">동적 검사 설정</a></p>}
+      {isAdmin && (job ? <p className="dyn-link"><a href={`#/dynamic?job=${encodeURIComponent(job.id)}`}>동적 검사 결과·근거 자세히 보기</a></p>
+        : runnable && <p className="dyn-link"><a href="#/dynamic">동적 검사 설정</a></p>)}
     </section>
   )
 }
@@ -182,7 +182,7 @@ function VerdictSelect({ id, manual, automatic, onSave }) {
 }
 
 // 순서: ① 판정 띠(상태색은 여기와 라벨에만) → ② 정보 표 → ③ 할 일 → ④ 찾은 부분
-export function VerdictDetail({ r, onStartDynamic, onSaveVerdict }) {
+export function VerdictDetail({ r, onStartDynamic, onSaveVerdict, isAdmin = false }) {
   const automatic = detectedStateOf(r)
   const manual = manualVerdictOf(r)
   const state = manual ?? automatic
@@ -207,7 +207,7 @@ export function VerdictDetail({ r, onStartDynamic, onSaveVerdict }) {
         )}
       </div>
 
-      {!r.title && <DynamicSection r={r} onStartDynamic={onStartDynamic} />}
+      {!r.title && <DynamicSection r={r} onStartDynamic={onStartDynamic} isAdmin={isAdmin} />}
 
       <table className="info">
         <tbody>
@@ -267,7 +267,7 @@ export function VerdictDetail({ r, onStartDynamic, onSaveVerdict }) {
 }
 
 // 대시보드와 판정 안내가 같이 쓰는 상세 드로어. 네이티브 <dialog> 라 포커스 가두기·되돌리기·Esc 가 기본으로 됨
-export function MailDrawer({ r, onClose, onStartDynamic, onSaveVerdict }) {
+export function MailDrawer({ r, onClose, onStartDynamic, onSaveVerdict, isAdmin = false }) {
   const ref = useRef(null)
   useEffect(() => { ref.current.showModal() }, [])
   // close 이벤트(비동기)에 기대지 않고 바로 닫음. close() 가 열기 전 포커스를 되돌려 줌
@@ -281,7 +281,7 @@ export function MailDrawer({ r, onClose, onStartDynamic, onSaveVerdict }) {
         {r.title && <><span className="tag">예시</span><span className="drawer-note">{r.title}</span></>}
         <button type="button" className="icon-btn" onClick={close} aria-label="닫기" autoFocus><CloseIcon /></button>
       </header>
-      <div className="drawer-body"><VerdictDetail r={r} onStartDynamic={onStartDynamic} onSaveVerdict={onSaveVerdict} /></div>
+      <div className="drawer-body"><VerdictDetail r={r} onStartDynamic={onStartDynamic} onSaveVerdict={onSaveVerdict} isAdmin={isAdmin} /></div>
     </dialog>
   )
 }

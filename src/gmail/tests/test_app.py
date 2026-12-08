@@ -612,7 +612,7 @@ def test_callback_returns_to_configured_dashboard(google_client, settings):
     client, _ = google_client
     settings.dashboard_url = "http://127.0.0.1:5173"
     response = callback(client, oauth_start(client)["state"][0])
-    assert response.headers["location"] == "http://127.0.0.1:5173/?connected=1"
+    assert response.headers["location"] == "http://127.0.0.1:5173/#/"
     assert callback(client, "stale").headers["location"] == (
         "http://127.0.0.1:5173/?error=invalid_state"
     )

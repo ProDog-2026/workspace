@@ -48,3 +48,5 @@ src/detector/data/processed/
 Thumbs.db
 .vscode/
 .idea/
+.vercel
+.env*

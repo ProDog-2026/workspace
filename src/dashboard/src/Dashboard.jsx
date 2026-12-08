@@ -28,7 +28,7 @@ const FILTERS = {
 const LIMIT = 20
 
 // onReload: 다시 불러올 때 상단의 연결 표시도 같이 갱신 (서버가 다시 켜진 경우)
-export default function Dashboard({ onReload }) {
+export default function Dashboard({ onReload, isAdmin = false }) {
   const [days, setDays] = useState(null) // null = 전체 기간
   const [filter, setFilter] = useState('all')
   const [selected, setSelected] = useState(null)
@@ -147,7 +147,7 @@ export default function Dashboard({ onReload }) {
         </div>
       </header>
 
-      {dynamicNotice && <p className="dynamic-notice" role="status">{dynamicNotice} <a href="#/dynamic">동적 검사 설정</a></p>}
+      {dynamicNotice && <p className="dynamic-notice" role="status">{isAdmin ? dynamicNotice : '동적 검사 설정을 확인하려면 관리자에게 문의해 주세요.'} {isAdmin && <a href="#/dynamic">동적 검사 설정</a>}</p>}
 
       <section className="overview">
       <button type="button" className="feature" aria-pressed={filter === 'flagged'} onClick={() => setFilter('flagged')}>
@@ -201,7 +201,7 @@ export default function Dashboard({ onReload }) {
         )}
       </section>
 
-      {selectedRow && <MailDrawer r={selectedRow}
+      {selectedRow && <MailDrawer r={selectedRow} isAdmin={isAdmin}
         onSaveVerdict={selectedRow.gmail_message_id ? saveVerdict : undefined}
         onStartDynamic={startDynamic} onClose={() => setSelected(null)} />}
     </>

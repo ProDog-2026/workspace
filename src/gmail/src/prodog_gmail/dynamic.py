@@ -113,9 +113,10 @@ def result_summary(result):
 
 
 class DynamicService:
-    def __init__(self, store, client, service_url, load_mail):
+    def __init__(self, store, client, service_url, load_mail, *, defaults=None):
         self.db = DynamicStore(store)
         self.client, self.url, self.load_mail = client, service_url, load_mail
+        self.defaults = defaults or {}
         self.mail_memory = {}
         self.wake = asyncio.Event()
         self.lock = asyncio.Lock()
@@ -176,7 +177,7 @@ class DynamicService:
             ) from exc
 
     def settings(self, owner):
-        return DynamicSettings(**(self.db.settings(owner) or {}))
+        return DynamicSettings(**(self.defaults | (self.db.settings(owner) or {})))
 
     async def options(self, owner):
         options = self.settings(owner).model_dump()
