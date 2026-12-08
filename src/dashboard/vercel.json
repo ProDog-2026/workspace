@@ -3,11 +3,11 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://record-ebooks-chapter-majority.trycloudflare.com/api/:path*"
+      "destination": "https://attached-consistency-nested-coupled.trycloudflare.com/api/:path*"
     },
     {
       "source": "/oauth/:path*",
-      "destination": "https://record-ebooks-chapter-majority.trycloudflare.com/oauth/:path*"
+      "destination": "https://attached-consistency-nested-coupled.trycloudflare.com/oauth/:path*"
     }
   ],
   "headers": [
