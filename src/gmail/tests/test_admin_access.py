@@ -16,6 +16,7 @@ def setup(tmp_path):
                         token_encryption_key=Fernet.generate_key().decode(),
                         dashboard_url="http://127.0.0.1:5173",
                         dynamic_default_model="synthetic-model",
+                        dynamic_default_max_tokens=8192,
                         dynamic_default_base_url="http://host.docker.internal:21434")
     transport = httpx.MockTransport(lambda _: httpx.Response(200, json={"prompts": []}))
     app = create_app(settings, transport=httpx.MockTransport(FakeGoogle()),
@@ -66,6 +67,21 @@ def test_regular_dashboard_apis_keep_working_and_operator_defaults_are_used(setu
     assert data["configured"] is True
     assert data["settings"]["model"] == "synthetic-model"
     assert data["settings"]["base_url"] == "http://host.docker.internal:21434"
+    assert data["settings"]["limits"]["max_tokens"] == 8192
+
+
+def test_regular_user_can_save_and_reset_a_verdict_for_their_collected_mail(setup):
+    client, _ = setup
+    session = login(client, "user")
+    message = client.get("/api/mails").json()["messages"][0]
+    path = "/api/mails/" + message["id"] + "/verdict"
+    headers = {"Origin": BASE, "X-CSRF-Token": session["csrf_token"]}
+    saved = client.put(path, json={"verdict": "safe"}, headers=headers)
+    assert saved.status_code == 200
+    assert saved.json()["manual_verdict"] == "safe"
+    reset = client.put(path, json={"verdict": None}, headers=headers)
+    assert reset.status_code == 200
+    assert reset.json()["manual_verdict"] is None
 
 
 def test_admin_access_is_revoked_on_logout_and_mutations_still_require_csrf(setup):

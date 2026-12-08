@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     detector_model_path: Path | None = None
     dynamic_service_url: str = "http://127.0.0.1:8000"
     dynamic_default_model: str = ""
+    dynamic_default_max_tokens: int = Field(default=2048, ge=1, le=32768)
     dynamic_default_base_url: str = "http://host.docker.internal:11434"
     # Server-side writes only. service_role bypasses RLS, so this key never reaches the browser.
     supabase_url: str = ""

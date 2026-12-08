@@ -84,7 +84,8 @@ def create_app(settings: Settings | None = None, transport=None, dynamic_transpo
                 application.state.dynamic = DynamicService(
                     application.state.store, dynamic_client, config.dynamic_service_url, get_mail,
                     defaults={"model": config.dynamic_default_model,
-                              "base_url": config.dynamic_default_base_url})
+                              "base_url": config.dynamic_default_base_url,
+                              "limits": {"max_tokens": config.dynamic_default_max_tokens}})
                 application.state.deployment = Deployment(application.state.dynamic)
                 await application.state.dynamic.start()
                 try:
@@ -204,7 +205,8 @@ def create_app(settings: Settings | None = None, transport=None, dynamic_transpo
         if admin_operation(request.url.path, request.method) and not trusted_local_demo(config):
             if not current or not current["account_id"] or current["status"] != "active":
                 return JSONResponse({"error": {"code": "authentication_required",
-                                               "message": "먼저 로그인해 주세요."}}, status_code=401,
+                                               "message": "먼저 로그인해 주세요."}},
+                                    status_code=401,
                                     headers={"Cache-Control": "no-store"})
             if not is_admin_account(config, current):
                 return JSONResponse({"error": {"code": "admin_required",
