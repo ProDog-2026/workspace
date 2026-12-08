@@ -95,6 +95,9 @@ export const toRow = (m) => {
   }
 }
 
+// A missing body hash is the connector's unavailable-mail placeholder, not a collected mail.
+export const collectedMailRows = (messages) => messages.filter((m) => m.body_hash != null).map(toRow)
+
 // PDF 결과는 첨부파일 인덱스로 연결하고 메일 본문 판정과 따로 표시한다.
 export function pdfResultLabel(results, attachmentIndex) {
   const result = results?.find((item) => item.attachment_index === attachmentIndex)

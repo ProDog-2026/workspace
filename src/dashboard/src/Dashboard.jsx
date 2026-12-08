@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { gmail, toRow, updateMailVerdict } from './api'
+import { collectedMailRows, gmail, updateMailVerdict } from './api'
 import { inboxState } from './inboxState'
 import { Mark, STATES, StatePanel, bySeverity, stateOf } from './ui'
 import { MailDrawer, MailTable } from './Verdict'
@@ -37,6 +37,7 @@ export default function Dashboard({ onReload, isAdmin = false }) {
   const [next, setNext] = useState(null) // Gmail 다음 페이지 토큰. 없으면 끝
   const [more, setMore] = useState({ busy: false, error: '' })
   const [staticProgress, setStaticProgress] = useState(null)
+  const [hasUnavailable, setHasUnavailable] = useState(false)
   const verdictWrites = useRef(new Set())
   const { notice: dynamicNotice, progress: dynamicProgress, experiments, refreshError, startDynamic } = useDynamicInbox(scans, setScans)
   const loadingMails = (!error && scans === null) || more.busy
@@ -44,7 +45,8 @@ export default function Dashboard({ onReload, isAdmin = false }) {
   const load = async (token) => {
     setStaticProgress(null)
     const d = await gmail(`/api/mails?limit=${LIMIT}` + (token ? `&page_token=${encodeURIComponent(token)}` : ''))
-    const incoming = d.messages.map(toRow)
+    const incoming = collectedMailRows(d.messages)
+    if (incoming.length < d.messages.length) setHasUnavailable(true)
     setScans((prev) => {
       const byId = new Map((prev ?? []).map((row) => [row.id, row]))
       for (const row of incoming) {
@@ -81,7 +83,7 @@ export default function Dashboard({ onReload, isAdmin = false }) {
     return () => { stopped = true; clearTimeout(timer) }
   }, [loadingMails])
   // 처음부터 다시: 이전 목록을 비워 불러오는 동안 옛 결과가 새 결과처럼 보이지 않게 함
-  const reload = () => { setError(null); setScans(null); setNext(null); onReload?.(); load().catch(setError) }
+  const reload = () => { setError(null); setScans(null); setNext(null); setHasUnavailable(false); onReload?.(); load().catch(setError) }
   const loadMore = () => {
     setMore({ busy: true, error: '' })
     load(next).then(() => setMore({ busy: false, error: '' }), (e) => setMore({ busy: false, error: e.message }))
@@ -93,17 +95,22 @@ export default function Dashboard({ onReload, isAdmin = false }) {
   const liveScanPanel = <LiveScanPanel staticCounts={staticCounts} dynamicProgress={dynamicProgress} refreshError={refreshError} />
   if (state) {
     const { action } = state
+    const excludedPage = state.kind === 'empty' && hasUnavailable
+    const canLoadNext = state.kind === 'empty' && Boolean(next)
     return (
       <>
         <header className="page-head"><h1>대시보드</h1></header>
         {(state.kind === 'loading' || state.kind === 'empty') && liveScanPanel}
         {state.kind !== 'loading' && (
           <section className="panel">
-            <StatePanel title={state.title} action={!action ? null
+            <StatePanel title={excludedPage ? '표시할 메일이 없어요' : state.title} action={canLoadNext
+              ? <button type="button" className="btn" disabled={more.busy} onClick={loadMore}>{more.busy ? '불러오는 중…' : '다음 메일 불러오기'}</button>
+              : !action ? null
               : action.href ? <a className="btn primary" href={action.href}>{action.label}</a>
               : <button type="button" className="btn" onClick={reload}>{action.label}</button>}>
-              {state.body}
+              {excludedPage ? '본문을 불러오지 못한 항목은 목록에서 제외했어요. 다시 불러와 확인할 수 있어요.' : state.body}
             </StatePanel>
+            {more.error && <p className="note" role="alert">{more.error}</p>}
           </section>
         )}
       </>
