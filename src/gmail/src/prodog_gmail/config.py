@@ -23,6 +23,8 @@ class Settings(BaseSettings):
     public_https_enabled: bool = False
     # Exact HTTPS tunnel origin accepted in addition to the browser-facing origin.
     tunnel_base_url: str = ""
+    # Deployment configuration only; roles never come from the browser.
+    admin_emails: str = ""
     google_client_id: str = ""
     google_client_secret: SecretStr = SecretStr("")
     token_encryption_key: SecretStr
@@ -30,6 +32,9 @@ class Settings(BaseSettings):
     # Trained model from src/detector (not in Git). Empty = no detection, mails stay "not scanned".
     detector_model_path: Path | None = None
     dynamic_service_url: str = "http://127.0.0.1:8000"
+    dynamic_default_model: str = ""
+    dynamic_default_max_tokens: int = Field(default=2048, ge=1, le=32768)
+    dynamic_default_base_url: str = "http://host.docker.internal:11434"
     # Server-side writes only. service_role bypasses RLS, so this key never reaches the browser.
     supabase_url: str = ""
     supabase_service_key: SecretStr = SecretStr("")
@@ -40,6 +45,7 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_config(self):
         self.dynamic_service_url = local_url(self.dynamic_service_url)
+        self.dynamic_default_base_url = local_url(self.dynamic_default_base_url, docker_host=True)
         if self.app_mode not in {"demo", "google"}:
             raise ValueError("APP_MODE must be demo or google")
         for name in ("app_base_url", "dashboard_url", "tunnel_base_url"):
@@ -70,6 +76,10 @@ class Settings(BaseSettings):
         except (ValueError, UnicodeError) as exc:
             raise ValueError("Set TOKEN_ENCRYPTION_KEY using scripts/setup_local.py") from exc
         return self
+
+    @property
+    def admin_email_set(self) -> set[str]:
+        return {email.strip().casefold() for email in self.admin_emails.split(",") if email.strip()}
 
     @property
     def supabase_configured(self) -> bool:

@@ -122,6 +122,7 @@ def test_synthetic_raw_mail_flows_through_static_gate_and_dynamic_worker(
                                          base_url="http://worker") as worker:
                 dashboard = create_dashboard_app(manager)
                 config = Settings(_env_file=None, app_mode=mode, google_client_id="fake-client",
+                                  admin_emails="good-code@example.invalid",
                                   google_client_secret="fake-secret", database_path=tmp_path / "gmail.db",
                                   token_encryption_key=Fernet.generate_key().decode())
                 app = create_app(config, transport=httpx.MockTransport(gmail),

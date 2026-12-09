@@ -7,7 +7,7 @@ const STEPS = [
   ['메일을 골라 결과 확인', '목록에서 메일 제목을 누르면 상세 화면이 열려요. 판정, 점수, 찾은 부분과 검사하지 못한 부분을 함께 확인하세요. 근거가 없거나 검사가 끝나지 않았다고 안전한 것은 아니에요.', '#/states', '판정 안내 보기'],
 ]
 
-export default function Guide() {
+export default function Guide({ isAdmin = false }) {
   useEffect(() => {
     const previous = document.title
     document.title = '사용법 | ProDog'
@@ -40,7 +40,8 @@ export default function Guide() {
     <section className="guide-reading" aria-labelledby="guide-dynamic">
       <h2 id="guide-dynamic">동적 검사는 별도 준비가 필요해요</h2>
       <p>본문 또는 PDF의 정적 검사에서 의심·위험으로 판정된 메일은 상세 화면에서 동적 검사를 시작할 수 있어요. 자동 전달을 켜면 받은편지함에서 불러온 대상 메일을 동적 검사해요. PDF 위험 판정이나 동적 검사에서 이상 행동이 관찰되면 목록에서 확인할 수 있어요. 동적 검사 페이지에서 Ollama 주소와 모델을 선택하고 연결·도구 호출 확인을 진행하세요. 동적 검사가 실패해도 메일 상세에서 정적 판정을 볼 수 있어요.</p>
-      <a href="#/dynamic">동적 검사 설정 열기 <span aria-hidden="true">→</span></a>
+      {isAdmin ? <a href="#/dynamic">동적 검사 설정 열기 <span aria-hidden="true">→</span></a>
+        : <p>동적 검사 환경과 모델 연결은 관리자가 준비해요.</p>}
     </section>
 
     <aside className="guide-limit" aria-labelledby="guide-limits">

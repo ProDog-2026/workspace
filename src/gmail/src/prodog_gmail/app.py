@@ -24,6 +24,7 @@ from .errors import ConnectorError
 from .file_scan import FileScanInput, scan_file
 from .google import GoogleClient
 from .mail import mail_metadata, parse_gmail_message
+from .permissions import admin_operation, is_admin_account, trusted_local_demo
 from .scan import cacheable_detection, load_detector, model_key, scan_mail
 from .store import Store
 from .supabase import Supabase
@@ -81,7 +82,10 @@ def create_app(settings: Settings | None = None, transport=None, dynamic_transpo
             async with httpx.AsyncClient(transport=dynamic_transport, trust_env=False,
                                          follow_redirects=False) as dynamic_client:
                 application.state.dynamic = DynamicService(
-                    application.state.store, dynamic_client, config.dynamic_service_url, get_mail)
+                    application.state.store, dynamic_client, config.dynamic_service_url, get_mail,
+                    defaults={"model": config.dynamic_default_model,
+                              "base_url": config.dynamic_default_base_url,
+                              "limits": {"max_tokens": config.dynamic_default_max_tokens}})
                 application.state.deployment = Deployment(application.state.dynamic)
                 await application.state.dynamic.start()
                 try:
@@ -161,6 +165,8 @@ def create_app(settings: Settings | None = None, transport=None, dynamic_transpo
         )
         return {
             "authenticated": authenticated,
+            "is_admin": bool(authenticated and not (bundle or {}).get("needs_reconnect")
+                             and is_admin_account(config, current)),
             "cleanup_pending": bool(current and current.get("status") == "disconnecting"),
             "needs_reconnect": bool(bundle and bundle.get("needs_reconnect")),
             "email": current["email"] if authenticated else None,
@@ -196,6 +202,21 @@ def create_app(settings: Settings | None = None, transport=None, dynamic_transpo
                 status_code=400,
             )
         _, current = session(request)
+        if admin_operation(request.url.path, request.method) and not trusted_local_demo(config):
+            if not current or not current["account_id"] or current["status"] != "active":
+                return JSONResponse({"error": {"code": "authentication_required",
+                                               "message": "먼저 로그인해 주세요."}},
+                                    status_code=401,
+                                    headers={"Cache-Control": "no-store"})
+            if not is_admin_account(config, current):
+                return JSONResponse({"error": {"code": "admin_required",
+                                               "message": "관리자만 사용할 수 있는 기능이에요."}},
+                                    status_code=403, headers={"Cache-Control": "no-store"})
+            tokens = application.state.store.tokens(current["account_id"])
+            if not tokens or tokens.get("needs_reconnect"):
+                return JSONResponse({"error": {"code": "authentication_required",
+                                               "message": "Google 계정을 다시 연결해 주세요."}},
+                                    status_code=401, headers={"Cache-Control": "no-store"})
         if (request.method not in {"GET", "HEAD", "OPTIONS"}
                 and request.url.path.startswith("/api/dynamic/")
                 and request.url.path not in {"/api/dynamic/check", "/api/dynamic/deployment"}
@@ -319,7 +340,8 @@ def create_app(settings: Settings | None = None, transport=None, dynamic_transpo
                     application.state.google.token_bundle,
                     google_sub=subject, user_id=user_id,
                 )
-            response = RedirectResponse(config.dashboard_url + "/?connected=1", status_code=303)
+            destination = config.dashboard_url + "/#/" if config.dashboard_url else "/?connected=1"
+            response = RedirectResponse(destination, status_code=303)
             set_cookie(response, new)
             return response
         except ConnectorError as exc:

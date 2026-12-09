@@ -53,7 +53,10 @@ export default function Settings() {
     setError('')
     try { await job() } catch (e) { setError(e.message) } finally { setBusy(false) }
   }
-  const refresh = async () => setSession(await gmail('/api/session'))
+  const refresh = async () => {
+    setSession(await gmail('/api/session'))
+    dispatchEvent(new Event('prodog-session-change'))
+  }
   useEffect(() => {
     const code = new URLSearchParams(location.search).get('error')
     if (location.search) history.replaceState(null, '', '/' + (location.hash || '#/settings'))
